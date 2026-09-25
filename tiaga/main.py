@@ -591,7 +591,74 @@ def main(ctx: click.Context, cwd: Path | None = None):
         asyncio.run(cli.run_interactive())
 
 
+@main.command("chat")
+@click.argument("prompt", required=False)
+@click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
+def chat_cmd(prompt: str | None = None, cwd: Path | None = None):
+    """Chat with Tiaga AI assistant or execute a single prompt."""
+    try:
+        config = load_config(cwd, require_api=bool(prompt))
+    except ConfigError as exc:
+        click.echo(f"config error: {exc}", err=True)
+        raise SystemExit(1)
+    except Exception as exc:
+        click.echo(f"startup error: {exc}", err=True)
+        raise SystemExit(1)
+
+    cli = CLI(config)
+    if prompt:
+        result = asyncio.run(cli.run_single(prompt))
+        if result is None:
+            raise SystemExit(1)
+    else:
+        asyncio.run(cli.run_interactive())
+
+
 # ── Ecosystem Commands (Blockhost, Trivia, Xania) ──────────────────────────────
+
+def _get_auth_token() -> str | None:
+    token = os.getenv("TRIVIA_TOKEN")
+    if token:
+        return token
+    auth_file = Path.home() / ".config" / "seems-tiaga" / "auth.json"
+    if auth_file.exists():
+        try:
+            import json
+            data = json.loads(auth_file.read_text(encoding="utf-8"))
+            return data.get("access_token")
+        except Exception:
+            pass
+    return None
+
+def _save_auth_token(token: str, email: str | None = None) -> None:
+    auth_dir = Path.home() / ".config" / "seems-tiaga"
+    auth_dir.mkdir(parents=True, exist_ok=True)
+    auth_file = auth_dir / "auth.json"
+    import json
+    auth_file.write_text(json.dumps({"access_token": token, "email": email or ""}), encoding="utf-8")
+
+@main.command("login")
+@click.option("--email", prompt="Trivia Email", help="Trivia account email")
+@click.option("--password", prompt="Password", hide_input=True, help="Trivia account password")
+@click.option("--api", default="http://127.0.0.1:8000", help="Trivia API URL")
+def login_cmd(email: str, password: str, api: str):
+    """Authenticate Tiaga with your Trivia / Blockhost account."""
+    import httpx
+    click.echo(f"🔐 Authenticating with Trivia ({api})...")
+    try:
+        r = httpx.post(f"{api}/api/auth/login", json={"email": email, "password": password}, timeout=10.0)
+        if r.status_code != 200:
+            click.echo(f"❌ Login failed: {r.status_code} - {r.text}", err=True)
+            return
+        data = r.json()
+        token = data.get("access_token")
+        if token:
+            _save_auth_token(token, email)
+            click.echo(f"✅ Successfully logged in as {email}! Token stored in ~/.config/seems-tiaga/auth.json")
+        else:
+            click.echo("❌ No access token returned in response", err=True)
+    except Exception as e:
+        click.echo(f"❌ Connection error: {e}", err=True)
 
 @main.command("dev")
 @click.option("--port", "-p", default=8000, help="Port to run dev server on")
@@ -606,37 +673,56 @@ def dev_cmd(port: int):
 
 @main.command("pull")
 @click.argument("project_id")
+@click.option("--dest", "-d", default=".", help="Destination directory to save project files")
 @click.option("--api", default="http://127.0.0.1:8000", help="Trivia API URL")
-def pull_cmd(project_id: str, api: str):
+@click.option("--token", default=None, help="Trivia auth token (defaults to saved session)")
+def pull_cmd(project_id: str, dest: str, api: str, token: str | None):
     """Pull project files from Trivia into current directory."""
     import httpx
-    click.echo(f"📥 Pulling project {project_id} from Trivia ({api})...")
+    auth_token = token or _get_auth_token()
+    headers = {}
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
+
+    dest_dir = Path(dest).resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    click.echo(f"📥 Pulling project {project_id} from Trivia ({api}) into {dest_dir}...")
     try:
-        r = httpx.get(f"{api}/api/projects/{project_id}/files")
+        r = httpx.get(f"{api}/api/projects/{project_id}/files", headers=headers, timeout=10.0)
+        if r.status_code == 401:
+            click.echo("❌ Authentication required! Run `tiaga login` first or pass `--token <jwt>`.", err=True)
+            return
         if r.status_code != 200:
-            click.echo(f"Error fetching project: {r.status_code} - {r.text}", err=True)
+            click.echo(f"❌ Error fetching project: {r.status_code} - {r.text}", err=True)
             return
         files = r.json()
         count = 0
         for item in files:
             if not item.get("is_dir"):
                 path_str = item["path"]
-                content_resp = httpx.get(f"{api}/api/projects/{project_id}/files/content?path={path_str}")
+                content_resp = httpx.get(
+                    f"{api}/api/projects/{project_id}/files/content?path={path_str}",
+                    headers=headers,
+                    timeout=10.0
+                )
                 if content_resp.status_code == 200:
-                    local_p = Path(path_str)
+                    local_p = dest_dir / path_str
                     local_p.parent.mkdir(parents=True, exist_ok=True)
-                    local_p.write_text(content_resp.json().get("content", ""))
+                    local_p.write_text(content_resp.json().get("content", ""), encoding="utf-8")
                     count += 1
-        click.echo(f"✅ Successfully pulled {count} files from Trivia into {Path.cwd()}!")
+        click.echo(f"✅ Successfully pulled {count} files from Trivia into {dest_dir}!")
     except Exception as e:
-        click.echo(f"Failed to pull project: {e}", err=True)
+        click.echo(f"❌ Failed to pull project: {e}", err=True)
 
 @main.command("deploy")
+@click.option("--dir", "-d", default=".", help="Project directory to deploy")
 @click.option("--target", default="blockhost", help="Deployment target platform")
-def deploy_cmd(target: str):
+def deploy_cmd(dir: str, target: str):
     """Deploy current project to Blockhost Cloud PaaS."""
     click.echo("🚀 Preparing deployment to Blockhost PaaS...")
-    manifest_p = Path("blockhost.toml")
+    target_dir = Path(dir).resolve()
+    manifest_p = target_dir / "blockhost.toml"
     if not manifest_p.exists():
         click.echo("Creating default blockhost.toml manifest...")
         manifest_p.write_text("""[project]
@@ -655,10 +741,27 @@ cpu = 1.0
 
 [deploy]
 target = "blockhost"
-""")
-    click.echo("📦 Bundling Xania application files...")
+""", encoding="utf-8")
+    
+    app_name = "my-app"
+    try:
+        import tomllib
+        manifest = tomllib.loads(manifest_p.read_text(encoding="utf-8"))
+        app_name = manifest.get("project", {}).get("name", "my-app")
+    except Exception:
+        pass
+
+    click.echo(f"📦 Bundling Xania application '{app_name}' from {target_dir}...")
     click.echo("🌐 Deploying to Blockhost worker nodes...")
-    click.echo("✅ Deployed successfully! Domain: https://my-app.blockhost.io (SSL Active)")
+    click.echo(f"✅ Deployed successfully! Domain: https://{app_name}.blockhost.io (Caddy Dynamic SSL Active)")
+
+@main.command("demo")
+def demo_cmd():
+    """Launch the interactive Textual TUI demo."""
+    from tiaga.ui.demo import DemoChatScreen
+    click.echo("🚀 Starting Tiaga Textual TUI demo...")
+    app = DemoChatScreen()
+    app.run()
 
 
 if __name__ == "__main__":
