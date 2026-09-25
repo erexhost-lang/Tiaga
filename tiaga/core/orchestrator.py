@@ -52,6 +52,15 @@ class Orchestrator:
 
     async def run(self, message: str) -> AsyncGenerator[AgentEvent, None]:
         yield AgentEvent.agent_start(messages=message)
+
+        # Collect recent dialogue turns before adding current user message
+        history_for_planner: list[dict[str, str]] = []
+        for msg in self.runtime.context_manager.messages[-6:]:
+            if msg.role in ("user", "assistant"):
+                content = (msg.content or "").strip()
+                if content:
+                    history_for_planner.append({"role": msg.role, "content": content})
+
         self.runtime.context_manager.add_user_message(message)
 
         tool_names = [tool.name for tool in self.runtime.tool_registry.get_tools()]
@@ -63,6 +72,7 @@ class Orchestrator:
             tool_schemas=tool_schemas,
             max_retries=2,
             project_context=self.runtime.project_graph_context,
+            conversation_history=history_for_planner,
         )
         plan = self._normalize_plan(planned_steps, set(tool_names))
         plan_items = [

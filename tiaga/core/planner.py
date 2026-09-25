@@ -54,6 +54,7 @@ class Planner:
         tool_schemas: list[dict[str, Any]] | None = None,
         validation_errors: list[str] | None = None,
         project_context: str | None = None,
+        conversation_history: list[dict[str, str]] | None = None,
     ) -> str:
         tool_str = ", ".join(available_tools) if available_tools else "none"
         
@@ -72,6 +73,18 @@ class Planner:
         if project_context:
             # Keep it as plain text so the JSON-only instruction remains unambiguous.
             project_section = f"\n\nProject context (dependency graph):\n{project_context.strip()}\n"
+
+        history_section = ""
+        if conversation_history:
+            history_lines = []
+            for item in conversation_history:
+                role = "User" if item.get("role") == "user" else "Assistant"
+                text = (item.get("content") or "").strip()
+                if len(text) > 300:
+                    text = text[:300] + "..."
+                history_lines.append(f"{role}: {text}")
+            if history_lines:
+                history_section = "\n\nRecent conversation history:\n" + "\n".join(history_lines) + "\n"
         
         return f"""
 You are a planning engine for an agent runtime.
@@ -79,16 +92,18 @@ You are a planning engine for an agent runtime.
 Return ONLY JSON.
 
 Allowed outputs:
-1) []  (if no plan is needed)
+1) []  (if no plan is needed or if required user parameters are missing)
 2) [{{"step":1,"task":"...","tool":"...","input":{{}}}}]
 
 Rules:
 - Use only tools from: {tool_str}
 - For each tool, provide ALL required parameters in input
 - Check the tool schemas below for parameter names and types
+- If a required parameter (such as a URL, query, or file path) is NOT provided by the user in the query or history, return [] so the assistant can ask the user for it
+- Never invent placeholder arguments like '{{{{last_response}}}}' or fake URLs
 - Keep 2 to 5 steps
 - Keep each task short
-- No explanations, no markdown{schemas_section}{error_feedback}{project_section}
+- No explanations, no markdown{schemas_section}{error_feedback}{project_section}{history_section}
 
 User:
 {user_query}
@@ -175,6 +190,7 @@ User:
         tool_schemas: list[dict[str, Any]] | None = None,
         max_retries: int = 2,
         project_context: str | None = None,
+        conversation_history: list[dict[str, str]] | None = None,
     ) -> list[PlanStep]:
         """
         Create a plan with optional schema validation and retry logic.
@@ -184,6 +200,8 @@ User:
             available_tools: List of tool names
             tool_schemas: List of tool schema dicts (from registry.get_schemas())
             max_retries: Max number of retries if validation fails
+            project_context: Optional context from dependency graph
+            conversation_history: Optional recent dialogue turns for context
         
         Returns:
             List of PlanStep objects
@@ -204,6 +222,7 @@ User:
                 tool_schemas=tool_schemas,
                 validation_errors=validation_errors,
                 project_context=project_context,
+                conversation_history=conversation_history,
             )
             raw_text = ""
             error = None
