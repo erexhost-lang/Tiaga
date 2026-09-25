@@ -157,8 +157,7 @@ def load_config(cwd:Path|None, require_api: bool = True)-> Config:
                 cause=e,
             ) from e
 
-    if  "cwd" not in config_dicts :
-        config_dicts["cwd"] = cwd
+    config_dicts["cwd"] = (cwd or Path.cwd()).resolve()
 
     if  "developer_instruction" not in config_dicts : 
        agent_md_content =  _get_agent_md_file(cwd)

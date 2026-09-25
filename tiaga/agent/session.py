@@ -39,21 +39,57 @@ class Session:
         self.updated = datetime.now()
         self._turn_count = 0
         self.project_graph_context: str | None = None
-
+        self.title: str = ""
+        self.project_id: str = ""
+        self.project_name: str = ""
 
     @property
     def turn_count(self):
         return self._turn_count
 
     @turn_count.setter
-    def turn_count(self,value):
-        self._turn_count =  value
-    async def initialize(self)->None:
+    def turn_count(self, value):
+        self._turn_count = value
+
+    async def initialize(self) -> None:
         await self.mcp_manager.initialize()
         self.mcp_manager.register_tools(self.tool_registry)
         self.tool_discovery_manager.discover_all()
 
-        self.context_manager = ContextManager(self.config,memory=self._load_memory(),tools=self.tool_registry.get_tools())
+        from tiaga.cloud.config import get_linked_project
+        linked = get_linked_project(self.config.cwd)
+        if linked:
+            self.project_id = linked.project_id
+            self.project_name = linked.project_name
+
+        self.context_manager = ContextManager(self.config, memory=self._load_memory(), tools=self.tool_registry.get_tools())
+
+    async def auto_generate_title(self, user_message: str) -> str:
+        prompt = (
+            "Summarize the following user request into a concise 3 to 6 word title. "
+            "Do not use punctuation, quotes, or markdown. Output only the title.\n\n"
+            f"User request:\n{user_message}"
+        )
+        try:
+            from tiaga.client.response import StreamEventType
+            title_text = ""
+            async for ev in self.client.chat_completion(
+                message=[{"role": "user", "content": prompt}],
+                tools=None,
+                stream=False,
+            ):
+                if ev.type == StreamEventType.MESSAGE_COMPLETE and ev.text_delta:
+                    title_text = (ev.text_delta.content or "").strip()
+
+            clean_title = title_text.strip().strip('"').strip("'").strip()
+            if clean_title and len(clean_title) <= 80:
+                self.title = clean_title
+                from tiaga.agent.persistence import PersistenceManager
+                PersistenceManager().update_session_title(self.session_id, clean_title)
+                return clean_title
+        except Exception:
+            pass
+        return self.title
 
     
 

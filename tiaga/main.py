@@ -1,21 +1,41 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
 import click
-import asyncio
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
 
+from tiaga.agent.agent import Agent, AgentEventType
 from tiaga.agent.persistence import PersistenceManager, SessionSnapshot
 from tiaga.agent.session import Session
+from tiaga.cloud.auto_healer import AutoHealer
+from tiaga.cloud.bundler import create_source_bundle
+from tiaga.cloud.client import CloudClient, CloudClientError
+from tiaga.cloud.config import (
+    AuthState,
+    LinkedProject,
+    clear_auth,
+    get_linked_project,
+    load_auth,
+    save_auth,
+    save_linked_project,
+    unlink_project,
+)
+from tiaga.cloud.detector import detect_framework
+from tiaga.cloud.dev_server import run_dev
+from tiaga.cloud.wizard import CUSTOM_STYLE, ensure_authenticated, prompt_project_setup, prompt_resume_session
 from tiaga.config.config import ApprovalPolicy, Config
 from tiaga.config.loader import load_config, update_config
-from tiaga.utils.errors import ConfigError
 from tiaga.tracing.trace import Trace
-from tiaga.agent.agent import Agent, AgentEventType
 from tiaga.ui.minimal import ModernUI
+from tiaga.utils.errors import ConfigError
 
 
 # ── Session restore helper ─────────────────────────────────────────────────────
@@ -25,11 +45,14 @@ async def _restore_session_from_snapshot(agent: Agent, config: Config, snapshot:
     session = Session(config=config)
     await session.initialize()
 
-    session.created    = snapshot.created_at
+    session.created = snapshot.created_at
     session.session_id = snapshot.session_id
-    session.updated    = snapshot.updated_at
+    session.updated = snapshot.updated_at
     session.turn_count = snapshot.turn_count
     session.context_manager.total_usage = snapshot.total_usage
+    session.title = snapshot.title
+    session.project_id = snapshot.project_id
+    session.project_name = snapshot.project_name
 
     for msg in snapshot.messages:
         role = msg.get("role")
@@ -76,7 +99,9 @@ class CLI:
             turn_count=self.agent.session.turn_count,
             messages=self.agent.session.context_manager.get_messages(),
             total_usage=self.agent.session.context_manager.total_usage,
-            title=getattr(self.agent.session, "title", ""),  # ← carry title through
+            title=getattr(self.agent.session, "title", ""),
+            project_id=getattr(self.agent.session, "project_id", ""),
+            project_name=getattr(self.agent.session, "project_name", ""),
         )
 
     def _persist_session(self, announce: bool = False) -> None:
@@ -101,11 +126,20 @@ class CLI:
 
     # ── Run loops ──────────────────────────────────────────────────────────────
 
-    async def run_interactive(self):
+    async def run_interactive(self, resume_id: str | None = None):
         self.ui.print_welcome()
 
         async with Agent(self.config, self.ui.handle_confirmation) as agent:
             self.agent = agent
+
+            if resume_id:
+                snapshot = self.persistence_manager.load_session(resume_id)
+                if snapshot:
+                    await _restore_session_from_snapshot(self.agent, self.config, snapshot)
+                    title_part = f"  ({snapshot.title})" if snapshot.title else ""
+                    self._ui_note(f"session resumed: {resume_id[:8]}...{title_part}")
+                else:
+                    self._ui_note(f"warning: session {resume_id} not found, started new session")
 
             while True:
                 try:
@@ -135,6 +169,11 @@ class CLI:
                             else None
                         ),
                     )
+
+                    # Auto-generate title in background after turn 1 if not already titled
+                    if self.agent and self.agent.session and not getattr(self.agent.session, "title", ""):
+                        asyncio.create_task(self.agent.session.auto_generate_title(user_input))
+
                     self._persist_session()
 
                 except KeyboardInterrupt:
@@ -143,9 +182,15 @@ class CLI:
         self._persist_session()
         self._ui_note("bye")
 
-    async def run_single(self, message: str):
+    async def run_single(self, message: str, resume_id: str | None = None):
         async with Agent(self.config, self.ui.handle_confirmation) as agent:
             self.agent = agent
+
+            if resume_id:
+                snapshot = self.persistence_manager.load_session(resume_id)
+                if snapshot:
+                    await _restore_session_from_snapshot(self.agent, self.config, snapshot)
+
             message = (message or "").strip()
             if not message:
                 return ""
@@ -171,6 +216,13 @@ class CLI:
                     else None
                 ),
             )
+
+            if self.agent and self.agent.session and not getattr(self.agent.session, "title", ""):
+                try:
+                    await self.agent.session.auto_generate_title(message)
+                except Exception:
+                    pass
+
             self._persist_session()
             return response
 
@@ -244,7 +296,7 @@ class CLI:
                 "  /save",
                 "  /title   <title>",
                 "  /sessions",
-                "  /resume   <session_id>",
+                "  /resume   [session_id]",
                 "  /checkpoint",
                 "  /checkpoints <session_id>",
                 "  /restore  <checkpoint_id>",
@@ -264,7 +316,6 @@ class CLI:
 
         elif cmd == "/title":
             if not args:
-                # Show current title
                 current = getattr(self.agent.session, "title", "") if self.agent and self.agent.session else ""
                 self._ui_note(f"current title: {current!r}" if current else "no title set")
             else:
@@ -279,31 +330,40 @@ class CLI:
 
         elif cmd == "/sessions":
             pm = PersistenceManager()
-            sessions = pm.list_sessions()
+            linked_proj_id = getattr(self.agent.session, "project_id", None) if self.agent and self.agent.session else None
+            sessions = pm.list_sessions(project_id=linked_proj_id)
+            if not sessions and linked_proj_id:
+                sessions = pm.list_sessions()
+
             if not sessions:
                 self._ui_note("no saved sessions")
             else:
                 self._ui_note("saved sessions")
                 for s in sessions:
-                    title_part = f"  [{s['title']}]" if s.get("title") else ""
+                    title_part = f"  [{s['title']}]" if s.get("title") else "  [Untitled]"
+                    proj_part = f"  ({s['project_name']})" if s.get("project_name") else ""
                     self._ui_note(
-                        f"  {s['session_id']}{title_part}  "
-                        f"updated: {s['updated_at']}  turns: {s['turn_count']}"
+                        f"  {s['session_id'][:8]}...{title_part}{proj_part}  "
+                        f"updated: {s['updated_at'][:16]}  turns: {s['turn_count']}"
                     )
 
         elif cmd == "/resume":
-            if not args:
-                self._ui_note("usage: /resume <session_id>")
+            target_id = args
+            if not target_id:
+                linked_id = getattr(self.agent.session, "project_id", None) if self.agent and self.agent.session else None
+                selected = prompt_resume_session(project_id=linked_id)
+                if not selected:
+                    return True
+                target_id = selected
+
+            pm = PersistenceManager()
+            snapshot = pm.load_session(target_id)
+            if not snapshot:
+                self._ui_note(f"session not found: {target_id}")
             else:
-                pm = PersistenceManager()
-                snapshot = pm.load_session(args)
-                if not snapshot:
-                    self._ui_note(f"session not found: {args}")
-                else:
-                    session = await _restore_session_from_snapshot(self.agent, self.config, snapshot)
-                    session.title = snapshot.title          # ← restore title onto live session
-                    title_part = f"  ({snapshot.title})" if snapshot.title else ""
-                    self._ui_note(f"session resumed: {session.session_id}{title_part}")
+                session = await _restore_session_from_snapshot(self.agent, self.config, snapshot)
+                title_part = f"  ({snapshot.title})" if snapshot.title else ""
+                self._ui_note(f"session resumed: {session.session_id[:8]}...{title_part}")
 
         elif cmd == "/checkpoint":
             snapshot = self._build_session_snapshot()
@@ -340,8 +400,7 @@ class CLI:
                     self._ui_note(f"checkpoint not found: {args}")
                 else:
                     session = await _restore_session_from_snapshot(self.agent, self.config, snapshot)
-                    session.title = snapshot.title          # ← restore title onto live session
-                    self._ui_note(f"session restored from checkpoint: {args}  →  {session.session_id}")
+                    self._ui_note(f"session restored from checkpoint: {args}  →  {session.session_id[:8]}...")
 
         # ── Config ────────────────────────────────────────────────────────────
 
@@ -452,9 +511,14 @@ class CLI:
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
 @click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--resume", "-r", "resume_flag", is_flag=True, default=False, help="Interactively select and resume a past session")
 @click.pass_context
-def main(ctx: click.Context, cwd: Path | None = None):
-    """Tiaga — AI coding assistant."""
+def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False):
+    """Tiaga — AI coding assistant and Cloud Platform CLI."""
+    ctx.ensure_object(dict)
+    if cwd:
+        ctx.obj["cwd"] = cwd.resolve()
+
     if ctx.invoked_subcommand:
         return
 
@@ -462,8 +526,9 @@ def main(ctx: click.Context, cwd: Path | None = None):
     if not prompt:
         prompt = None
 
+    effective_cwd = cwd or ctx.obj.get("cwd") or Path.cwd()
     try:
-        config = load_config(cwd, require_api=bool(prompt))
+        config = load_config(effective_cwd, require_api=bool(prompt))
     except ConfigError as exc:
         click.echo(f"config error: {exc}", err=True)
         raise SystemExit(1)
@@ -471,23 +536,33 @@ def main(ctx: click.Context, cwd: Path | None = None):
         click.echo(f"startup error: {exc}", err=True)
         raise SystemExit(1)
 
+    resume_id = None
+    if resume_flag:
+        linked = get_linked_project(config.cwd)
+        resume_id = prompt_resume_session(linked.project_id if linked else None)
+        if not resume_id:
+            return
+
     cli = CLI(config)
 
     if prompt:
-        result = asyncio.run(cli.run_single(prompt))
+        result = asyncio.run(cli.run_single(prompt, resume_id=resume_id))
         if result is None:
             raise SystemExit(1)
     else:
-        asyncio.run(cli.run_interactive())
+        asyncio.run(cli.run_interactive(resume_id=resume_id))
 
 
 @main.command("chat")
 @click.argument("prompt", required=False)
 @click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
-def chat_cmd(prompt: str | None = None, cwd: Path | None = None):
+@click.option("--resume", "-r", "resume_flag", is_flag=True, default=False, help="Resume past conversation")
+@click.pass_context
+def chat_cmd(ctx: click.Context, prompt: str | None = None, cwd: Path | None = None, resume_flag: bool = False):
     """Chat with Tiaga AI assistant or execute a single prompt."""
+    target_cwd = cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()
     try:
-        config = load_config(cwd, require_api=bool(prompt))
+        config = load_config(target_cwd, require_api=bool(prompt))
     except ConfigError as exc:
         click.echo(f"config error: {exc}", err=True)
         raise SystemExit(1)
@@ -495,155 +570,342 @@ def chat_cmd(prompt: str | None = None, cwd: Path | None = None):
         click.echo(f"startup error: {exc}", err=True)
         raise SystemExit(1)
 
+    resume_id = None
+    if resume_flag:
+        linked = get_linked_project(config.cwd)
+        resume_id = prompt_resume_session(linked.project_id if linked else None)
+        if not resume_id:
+            return
+
     cli = CLI(config)
     if prompt:
-        result = asyncio.run(cli.run_single(prompt))
+        result = asyncio.run(cli.run_single(prompt, resume_id=resume_id))
         if result is None:
             raise SystemExit(1)
     else:
-        asyncio.run(cli.run_interactive())
+        asyncio.run(cli.run_interactive(resume_id=resume_id))
 
 
-# ── Ecosystem Commands (Blockhost, Trivia, Xania) ──────────────────────────────
+@main.command("resume")
+@click.argument("session_id", required=False)
+@click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.pass_context
+def resume_cmd(ctx: click.Context, session_id: str | None = None, cwd: Path | None = None):
+    """Resume a previous session with interactive fuzzy selector."""
+    target_cwd = (cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()).resolve()
+    try:
+        config = load_config(target_cwd, require_api=False)
+    except Exception as exc:
+        click.echo(f"startup error: {exc}", err=True)
+        raise SystemExit(1)
 
-def _get_auth_token() -> str | None:
-    token = os.getenv("TRIVIA_TOKEN")
-    if token:
-        return token
-    auth_file = Path.home() / ".config" / "seems-tiaga" / "auth.json"
-    if auth_file.exists():
-        try:
-            import json
-            data = json.loads(auth_file.read_text(encoding="utf-8"))
-            return data.get("access_token")
-        except Exception:
-            pass
-    return None
+    if not session_id:
+        linked = get_linked_project(target_cwd)
+        session_id = prompt_resume_session(linked.project_id if linked else None)
+        if not session_id:
+            return
 
-def _save_auth_token(token: str, email: str | None = None) -> None:
-    auth_dir = Path.home() / ".config" / "seems-tiaga"
-    auth_dir.mkdir(parents=True, exist_ok=True)
-    auth_file = auth_dir / "auth.json"
-    import json
-    auth_file.write_text(json.dumps({"access_token": token, "email": email or ""}), encoding="utf-8")
+    cli = CLI(config)
+    asyncio.run(cli.run_interactive(resume_id=session_id))
+
+
+# ── Cloud & Ecosystem Commands (Blockhost, Trivia, Xania) ──────────────────────
 
 @main.command("login")
-@click.option("--email", prompt="Trivia Email", help="Trivia account email")
-@click.option("--password", prompt="Password", hide_input=True, help="Trivia account password")
-@click.option("--api", default="http://127.0.0.1:8000", help="Trivia API URL")
-def login_cmd(email: str, password: str, api: str):
-    """Authenticate Tiaga with your Trivia / Blockhost account."""
-    import httpx
-    click.echo(f"🔐 Authenticating with Trivia ({api})...")
-    try:
-        r = httpx.post(f"{api}/api/auth/login", json={"email": email, "password": password}, timeout=10.0)
-        if r.status_code != 200:
-            click.echo(f"❌ Login failed: {r.status_code} - {r.text}", err=True)
-            return
-        data = r.json()
-        token = data.get("access_token")
-        if token:
-            _save_auth_token(token, email)
-            click.echo(f"✅ Successfully logged in as {email}! Token stored in ~/.config/seems-tiaga/auth.json")
-        else:
-            click.echo("❌ No access token returned in response", err=True)
-    except Exception as e:
-        click.echo(f"❌ Connection error: {e}", err=True)
+@click.option("--email", help="Trivia / Blockhost account email")
+@click.option("--password", hide_input=True, help="Account password")
+@click.option("--api", default=None, help="Trivia API URL (default: http://127.0.0.1:8000)")
+def login_cmd(email: str | None, password: str | None, api: str | None):
+    """Authenticate Tiaga with your Trivia / Blockhost cloud account."""
+    api_url = api or os.getenv("TRIVIA_API_URL") or "http://127.0.0.1:8000"
+    if email and password:
+        client = CloudClient(api_url=api_url)
+        console = Console()
+        with console.status("[cyan]Authenticating...[/cyan]"):
+            try:
+                resp = client.login(email.strip(), password)
+                token = resp["access_token"]
+                profile = client.get_me()
+                name = profile.get("name", email.split("@")[0])
+                save_auth(token, email.strip(), name, api_url)
+                console.print(f"[bold green]✔[/bold green] Logged in as [bold white]{name}[/bold white] [dim]<{email}>[/dim]")
+            except Exception as err:
+                console.print(f"[bold red]✗ Login failed:[/bold red] {err}")
+                raise SystemExit(1)
+    else:
+        ensure_authenticated(api_url=api_url)
 
-@main.command("dev")
-@click.option("--port", "-p", default=8000, help="Port to run dev server on")
-def dev_cmd(port: int):
-    """Run local Xania / FastAPI application with hot reload."""
-    import subprocess
-    click.echo(f"⚡ Starting local Xania app on http://127.0.0.1:{port}...")
+
+@main.command("logout")
+def logout_cmd():
+    """Sign out of your Trivia / Blockhost account."""
+    console = Console()
+    if clear_auth():
+        console.print("[bold green]✔[/bold green] Successfully logged out. Credentials removed.")
+    else:
+        console.print("[dim]No active credentials found to remove.[/dim]")
+
+
+@main.command("whoami")
+def whoami_cmd():
+    """Display currently authenticated user and active cloud environment."""
+    console = Console()
+    auth = load_auth()
+    if not auth or not auth.is_authenticated():
+        console.print("[yellow]! Not logged in. Run `tiaga login` to authenticate.[/yellow]")
+        return
+
+    client = CloudClient(api_url=auth.api_url, token=auth.access_token)
     try:
-        subprocess.run(["uvicorn", "main:app", "--reload", "--port", str(port)])
-    except KeyboardInterrupt:
-        click.echo("\nStopped dev server.")
+        me = client.get_me()
+        user_name = me.get("name") or auth.name or "User"
+        user_email = me.get("email") or auth.email
+        console.print(f"[bold cyan]▲ Tiaga CLI[/bold cyan] [dim]• Authenticated[/dim]")
+        console.print(f"  [bold white]User:[/bold white]     {user_name} [dim]<{user_email}>[/dim]")
+        console.print(f"  [bold white]API URL:[/bold white]  {auth.api_url}")
+        console.print(f"  [bold white]Status:[/bold white]   [green]Connected[/green]")
+    except Exception as exc:
+        console.print(f"[yellow]⚠ Authenticated token exists but failed to reach API ({auth.api_url}): {exc}[/yellow]")
+
+
+@main.command("link")
+@click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.pass_context
+def link_cmd(ctx: click.Context, cwd: Path | None = None):
+    """Link current directory to a Trivia / Blockhost project."""
+    target_cwd = (cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()).resolve()
+    auth = ensure_authenticated()
+    client = CloudClient(api_url=auth.api_url, token=auth.access_token)
+    prompt_project_setup(target_cwd, client)
+
+
+@main.command("unlink")
+@click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.pass_context
+def unlink_cmd(ctx: click.Context, cwd: Path | None = None):
+    """Unlink current directory from its Blockhost project."""
+    target_cwd = (cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()).resolve()
+    console = Console()
+    if unlink_project(target_cwd):
+        console.print(f"[bold green]✔[/bold green] Unlinked directory [dim]{target_cwd}[/dim]")
+    else:
+        console.print(f"[dim]No linked project configuration found in {target_cwd}.[/dim]")
+
+
+@main.command("projects")
+@click.option("--api", default=None, help="Trivia API URL")
+def projects_cmd(api: str | None = None):
+    """List all your projects on Blockhost Cloud."""
+    console = Console()
+    auth = ensure_authenticated(api_url=api or "http://127.0.0.1:8000")
+    client = CloudClient(api_url=auth.api_url, token=auth.access_token)
+
+    with console.status("[cyan]Fetching projects...[/cyan]"):
+        try:
+            projs = client.list_projects()
+        except Exception as exc:
+            console.print(f"[bold red]✗ Failed to fetch projects:[/bold red] {exc}")
+            return
+
+    if not projs:
+        console.print("[dim]No projects found. Use `tiaga link` to link or create a project.[/dim]")
+        return
+
+    table = Table(title="Blockhost Projects", header_style="bold cyan", border_style="dim")
+    table.add_column("Project Name", style="bold white")
+    table.add_column("Project ID", style="dim")
+    table.add_column("Status", style="green")
+    table.add_column("Created", style="dim")
+
+    for p in projs:
+        created_str = (p.get("created_at") or "")[:10]
+        status_str = p.get("status") or "ready"
+        table.add_row(p.get("name", "untitled"), p.get("id", ""), status_str, created_str)
+
+    console.print(table)
+
 
 @main.command("pull")
-@click.argument("project_id")
+@click.argument("project_id", required=False)
 @click.option("--dest", "-d", default=".", help="Destination directory to save project files")
-@click.option("--api", default="http://127.0.0.1:8000", help="Trivia API URL")
-@click.option("--token", default=None, help="Trivia auth token (defaults to saved session)")
-def pull_cmd(project_id: str, dest: str, api: str, token: str | None):
+@click.option("--api", default=None, help="Trivia API URL")
+def pull_cmd(project_id: str | None, dest: str, api: str | None):
     """Pull project files from Trivia into current directory."""
-    import httpx
-    auth_token = token or _get_auth_token()
-    headers = {}
-    if auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
-
+    console = Console()
     dest_dir = Path(dest).resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    click.echo(f"📥 Pulling project {project_id} from Trivia ({api}) into {dest_dir}...")
-    try:
-        r = httpx.get(f"{api}/api/projects/{project_id}/files", headers=headers, timeout=10.0)
-        if r.status_code == 401:
-            click.echo("❌ Authentication required! Run `tiaga login` first or pass `--token <jwt>`.", err=True)
-            return
-        if r.status_code != 200:
-            click.echo(f"❌ Error fetching project: {r.status_code} - {r.text}", err=True)
-            return
-        files = r.json()
-        count = 0
-        for item in files:
-            if not item.get("is_dir"):
-                path_str = item["path"]
-                content_resp = httpx.get(
-                    f"{api}/api/projects/{project_id}/files/content?path={path_str}",
-                    headers=headers,
-                    timeout=10.0
-                )
-                if content_resp.status_code == 200:
-                    local_p = dest_dir / path_str
-                    local_p.parent.mkdir(parents=True, exist_ok=True)
-                    local_p.write_text(content_resp.json().get("content", ""), encoding="utf-8")
-                    count += 1
-        click.echo(f"✅ Successfully pulled {count} files from Trivia into {dest_dir}!")
-    except Exception as e:
-        click.echo(f"❌ Failed to pull project: {e}", err=True)
+    auth = ensure_authenticated(api_url=api or "http://127.0.0.1:8000")
+    client = CloudClient(api_url=auth.api_url, token=auth.access_token)
+
+    target_id = project_id
+    if not target_id:
+        linked = get_linked_project(dest_dir)
+        if linked:
+            target_id = linked.project_id
+        else:
+            projs = client.list_projects()
+            if not projs:
+                console.print("[bold red]✗ No projects found to pull.[/bold red]")
+                return
+            import questionary
+            choices = [
+                questionary.Choice(title=f"{p['name']} ({p['id'][:8]}...)", value=p["id"])
+                for p in projs
+            ]
+            target_id = questionary.select("Which project do you want to pull?", choices=choices, style=CUSTOM_STYLE).ask()
+            if not target_id:
+                return
+
+    with console.status(f"[cyan]Pulling files from project {target_id}...[/cyan]"):
+        try:
+            count = client.pull_project_files(target_id, dest_dir)
+            console.print(f"[bold green]✔[/bold green] Successfully pulled [bold cyan]{count}[/bold cyan] files into [dim]{dest_dir}[/dim]!")
+        except Exception as exc:
+            console.print(f"[bold red]✗ Pull failed:[/bold red] {exc}")
+
+
+@main.command("dev")
+@click.option("--port", "-p", default=None, type=int, help="Port to run dev server on")
+@click.option("--no-reload", is_flag=True, default=False, help="Disable auto-reload")
+@click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.pass_context
+def dev_cmd(ctx: click.Context, port: int | None, no_reload: bool, cwd: Path | None = None):
+    """Run local dev server with auto-reload and collision detection."""
+    target_cwd = (cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()).resolve()
+    run_dev(target_cwd, requested_port=port, reload=not no_reload)
+
 
 @main.command("deploy")
-@click.option("--dir", "-d", default=".", help="Project directory to deploy")
-@click.option("--target", default="blockhost", help="Deployment target platform")
-def deploy_cmd(dir: str, target: str):
-    """Deploy current project to Blockhost Cloud PaaS."""
-    click.echo("🚀 Preparing deployment to Blockhost PaaS...")
-    target_dir = Path(dir).resolve()
-    manifest_p = target_dir / "blockhost.toml"
-    if not manifest_p.exists():
-        click.echo("Creating default blockhost.toml manifest...")
-        manifest_p.write_text("""[project]
-name = "my-app"
-framework = "xania"
-entrypoint = "main:app"
+@click.option("--dir", "-d", default=None, help="Project directory to deploy")
+@click.option("--prod", is_flag=True, default=True, help="Deploy to production")
+@click.pass_context
+def deploy_cmd(ctx: click.Context, dir: str | None, prod: bool):
+    """Deploy current project to Blockhost Cloud PaaS with Caddy Dynamic TLS."""
+    console = Console()
+    target_dir = Path(dir).resolve() if dir else (ctx.obj.get("cwd") if ctx.obj else Path.cwd()).resolve()
 
-[env]
-PORT = 8000
-PYTHON_VERSION = "3.12"
+    # 1. Authenticate
+    auth = ensure_authenticated()
+    client = CloudClient(api_url=auth.api_url, token=auth.access_token)
 
-[resources]
-plan = "shared"
-memory = "512MB"
-cpu = 1.0
+    # 2. Get or prompt project link
+    linked = get_linked_project(target_dir)
+    if not linked:
+        linked = prompt_project_setup(target_dir, client)
 
-[deploy]
-target = "blockhost"
-""", encoding="utf-8")
-    
-    app_name = "my-app"
-    try:
-        import tomllib
-        manifest = tomllib.loads(manifest_p.read_text(encoding="utf-8"))
-        app_name = manifest.get("project", {}).get("name", "my-app")
-    except Exception:
-        pass
+    healer = AutoHealer(target_dir)
 
-    click.echo(f"📦 Bundling Xania application '{app_name}' from {target_dir}...")
-    click.echo("🌐 Deploying to Blockhost worker nodes...")
-    click.echo(f"✅ Deployed successfully! Domain: https://{app_name}.blockhost.io (Caddy Dynamic SSL Active)")
+    while True:
+        # 3. Create Source Bundle
+        with console.status("[cyan]Packaging source files (respecting .blockignore)...[/cyan]"):
+            try:
+                bundle = create_source_bundle(target_dir)
+            except Exception as exc:
+                console.print(f"[bold red]✗ Packaging failed:[/bold red] {exc}")
+                raise SystemExit(1)
+
+        console.print(
+            f"[bold green]✔[/bold green] Packaged [bold white]{bundle.file_count}[/bold white] files "
+            f"([dim]{bundle.human_compressed_size}[/dim])"
+        )
+
+        # 4. Upload & Sync
+        with console.status(f"[cyan]Uploading bundle to Blockhost Cloud ({linked.project_name})...[/cyan]"):
+            try:
+                sync_resp = client.upload_bundle(linked.project_id, bundle.archive_bytes)
+            except Exception as exc:
+                console.print(f"[bold red]✗ Upload sync failed:[/bold red] {exc}")
+                raise SystemExit(1)
+
+        # 5. Deploy & Provision Caddy SSL
+        with console.status("[cyan]Deploying and configuring Caddy Dynamic TLS...[/cyan]"):
+            try:
+                deploy_resp = client.deploy_project(linked.project_id)
+            except Exception as exc:
+                console.print(f"[bold red]✗ Deployment request failed:[/bold red] {exc}")
+                raise SystemExit(1)
+
+        # Check logs to confirm startup health
+        logs = client.get_logs(linked.project_id, lines=25)
+        error_log = "\n".join(logs)
+
+        # Check if auto-healable error occurred
+        fix_suggestion = healer.diagnose_and_suggest_fix(error_log)
+        if fix_suggestion and fix_suggestion.get("type") == "missing_package" and healer.can_attempt():
+            console.print(f"\n[yellow]⚠ Detected deployment issue: {fix_suggestion['description']}[/yellow]")
+            import questionary
+            confirm_fix = questionary.confirm(
+                f"Auto-Heal: {fix_suggestion['action']} and redeploy? (Attempt {healer.attempts+1}/{healer.MAX_ATTEMPTS})",
+                default=True,
+                style=CUSTOM_STYLE,
+            ).ask()
+            if confirm_fix:
+                applied = healer.apply_package_fix(fix_suggestion["package"])
+                if applied:
+                    console.print("[cyan]Retrying deployment with healed requirements...[/cyan]\n")
+                    continue
+
+        # Deployment successful
+        url = deploy_resp.get("url") or f"https://{linked.project_name.lower().replace('_', '-')}.blockhost.io"
+        deployment_id = deploy_resp.get("deployment_id", "live")[:8]
+
+        card = (
+            f"[bold white]Project:[/bold white]     [bold cyan]{linked.project_name}[/bold cyan] [dim]({linked.project_id[:8]}...)[/dim]\n"
+            f"[bold white]Environment:[/bold white] [green]Production[/green]\n"
+            f"[bold white]Deployment:[/bold white]  [dim]{deployment_id}[/dim]\n"
+            f"[bold white]URL:[/bold white]         [bold green]{url}[/bold green]\n"
+            f"[bold white]SSL / TLS:[/bold white]   [cyan]Caddy Dynamic Auto-TLS Active[/cyan]\n"
+            f"[bold white]Status:[/bold white]      [bold green]Ready 🟢[/bold green]"
+        )
+        console.print()
+        console.print(Panel(card, title="[bold cyan]▲ Blockhost Deployment[/bold cyan]", border_style="cyan"))
+        console.print()
+        break
+
+
+@main.command("logs")
+@click.argument("project_id", required=False)
+@click.option("--lines", "-n", default=50, type=int, help="Number of log lines to retrieve")
+@click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.pass_context
+def logs_cmd(ctx: click.Context, project_id: str | None = None, lines: int = 50, cwd: Path | None = None):
+    """View runtime logs of a Blockhost cloud project."""
+    console = Console()
+    target_cwd = (cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()).resolve()
+
+    auth = ensure_authenticated()
+    client = CloudClient(api_url=auth.api_url, token=auth.access_token)
+
+    target_id = project_id
+    if not target_id:
+        linked = get_linked_project(target_cwd)
+        if linked:
+            target_id = linked.project_id
+        else:
+            projs = client.list_projects()
+            if not projs:
+                console.print("[dim]No projects found.[/dim]")
+                return
+            import questionary
+            choices = [
+                questionary.Choice(title=f"{p['name']} ({p['id'][:8]}...)", value=p["id"])
+                for p in projs
+            ]
+            target_id = questionary.select("Select a project to inspect logs:", choices=choices, style=CUSTOM_STYLE).ask()
+            if not target_id:
+                return
+
+    with console.status(f"[cyan]Fetching last {lines} lines of logs...[/cyan]"):
+        log_lines = client.get_logs(target_id, lines=lines)
+
+    if not log_lines:
+        console.print("[dim]No logs recorded yet.[/dim]")
+    else:
+        console.print(f"[bold cyan]── Logs for {target_id} ──[/bold cyan]")
+        for line in log_lines:
+            console.print(line)
+
 
 @main.command("demo")
 def demo_cmd():

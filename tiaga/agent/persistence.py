@@ -21,7 +21,9 @@ class SessionSnapshot:
     turn_count: int
     messages: list[dict[str, Any]]
     total_usage: TokenUsage
-    title: str = ""                          # ← new: human-readable label
+    title: str = ""                          # Human-readable title
+    project_id: str = ""                     # Linked Blockhost / Trivia project ID
+    project_name: str = ""                   # Linked project name (e.g. erex)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -32,6 +34,8 @@ class SessionSnapshot:
             "messages": self.messages,
             "total_usage": self.total_usage.__dict__,
             "title": self.title,
+            "project_id": self.project_id,
+            "project_name": self.project_name,
         }
 
     @classmethod
@@ -44,6 +48,8 @@ class SessionSnapshot:
             messages=data["messages"],
             total_usage=TokenUsage(**data["total_usage"]),
             title=data.get("title", ""),
+            project_id=data.get("project_id", ""),
+            project_name=data.get("project_name", ""),
         )
 
 
@@ -51,19 +57,23 @@ class PersistenceManager:
     DB_NAME = "sessions.db"
     _SCHEMA = """
         CREATE TABLE IF NOT EXISTS sessions (
-            session_id  TEXT PRIMARY KEY,
-            title       TEXT NOT NULL DEFAULT '',
-            created_at  TEXT NOT NULL,
-            updated_at  TEXT NOT NULL,
-            turn_count  INTEGER NOT NULL DEFAULT 0,
-            messages    TEXT NOT NULL DEFAULT '[]',
-            total_usage TEXT NOT NULL DEFAULT '{}'
+            session_id   TEXT PRIMARY KEY,
+            title        TEXT NOT NULL DEFAULT '',
+            project_id   TEXT NOT NULL DEFAULT '',
+            project_name TEXT NOT NULL DEFAULT '',
+            created_at   TEXT NOT NULL,
+            updated_at   TEXT NOT NULL,
+            turn_count   INTEGER NOT NULL DEFAULT 0,
+            messages     TEXT NOT NULL DEFAULT '[]',
+            total_usage  TEXT NOT NULL DEFAULT '{}'
         );
 
         CREATE TABLE IF NOT EXISTS checkpoints (
             checkpoint_id TEXT PRIMARY KEY,
             session_id    TEXT NOT NULL,
             title         TEXT NOT NULL DEFAULT '',
+            project_id    TEXT NOT NULL DEFAULT '',
+            project_name  TEXT NOT NULL DEFAULT '',
             created_at    TEXT NOT NULL,
             updated_at    TEXT NOT NULL,
             turn_count    INTEGER NOT NULL DEFAULT 0,
@@ -72,10 +82,14 @@ class PersistenceManager:
         );
     """
 
-    # Migration: add title column to existing databases that pre-date this field
+    # Migrations: add columns to existing databases that pre-date these fields
     _MIGRATIONS = [
         "ALTER TABLE sessions    ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE sessions    ADD COLUMN project_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE sessions    ADD COLUMN project_name TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE checkpoints ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE checkpoints ADD COLUMN project_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE checkpoints ADD COLUMN project_name TEXT NOT NULL DEFAULT ''",
     ]
 
     def __init__(self) -> None:
@@ -123,6 +137,7 @@ class PersistenceManager:
 
     @staticmethod
     def _row_to_snapshot(row: sqlite3.Row) -> SessionSnapshot:
+        keys = row.keys()
         return SessionSnapshot(
             session_id=row["session_id"],
             created_at=datetime.fromisoformat(row["created_at"]),
@@ -130,7 +145,9 @@ class PersistenceManager:
             turn_count=row["turn_count"],
             messages=json.loads(row["messages"]),
             total_usage=TokenUsage(**json.loads(row["total_usage"])),
-            title=row["title"] if "title" in row.keys() else "",
+            title=row["title"] if "title" in keys else "",
+            project_id=row["project_id"] if "project_id" in keys else "",
+            project_name=row["project_name"] if "project_name" in keys else "",
         )
 
     # ------------------------------------------------------------------
@@ -141,18 +158,22 @@ class PersistenceManager:
         with self._connect() as con:
             con.execute(
                 """
-                INSERT INTO sessions (session_id, title, created_at, updated_at, turn_count, messages, total_usage)
-                VALUES (:session_id, :title, :created_at, :updated_at, :turn_count, :messages, :total_usage)
+                INSERT INTO sessions (session_id, title, project_id, project_name, created_at, updated_at, turn_count, messages, total_usage)
+                VALUES (:session_id, :title, :project_id, :project_name, :created_at, :updated_at, :turn_count, :messages, :total_usage)
                 ON CONFLICT(session_id) DO UPDATE SET
-                    title       = excluded.title,
-                    updated_at  = excluded.updated_at,
-                    turn_count  = excluded.turn_count,
-                    messages    = excluded.messages,
-                    total_usage = excluded.total_usage
+                    title        = excluded.title,
+                    project_id   = excluded.project_id,
+                    project_name = excluded.project_name,
+                    updated_at   = excluded.updated_at,
+                    turn_count   = excluded.turn_count,
+                    messages     = excluded.messages,
+                    total_usage  = excluded.total_usage
                 """,
                 {
                     "session_id": snapshot.session_id,
                     "title": snapshot.title,
+                    "project_id": snapshot.project_id,
+                    "project_name": snapshot.project_name,
                     "created_at": snapshot.created_at.isoformat(),
                     "updated_at": snapshot.updated_at.isoformat(),
                     "turn_count": snapshot.turn_count,
@@ -168,16 +189,35 @@ class PersistenceManager:
             ).fetchone()
             return self._row_to_snapshot(row) if row else None
 
-    def list_sessions(self) -> list[dict[str, Any]]:
+    def list_sessions(self, project_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as con:
-            rows = con.execute(
-                """
-                SELECT session_id, title, created_at, updated_at, turn_count
-                FROM sessions
-                ORDER BY updated_at DESC
-                """
-            ).fetchall()
+            if project_id:
+                rows = con.execute(
+                    """
+                    SELECT session_id, title, project_id, project_name, created_at, updated_at, turn_count
+                    FROM sessions
+                    WHERE project_id = ?
+                    ORDER BY updated_at DESC
+                    """,
+                    (project_id,),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    """
+                    SELECT session_id, title, project_id, project_name, created_at, updated_at, turn_count
+                    FROM sessions
+                    ORDER BY updated_at DESC
+                    """
+                ).fetchall()
         return [dict(row) for row in rows]
+
+    def update_session_project(self, session_id: str, project_id: str, project_name: str) -> bool:
+        with self._connect() as con:
+            cur = con.execute(
+                "UPDATE sessions SET project_id = ?, project_name = ? WHERE session_id = ?",
+                (project_id, project_name, session_id),
+            )
+        return cur.rowcount > 0
 
     def update_session_title(self, session_id: str, title: str) -> bool:
         """Returns True if the session was found and updated."""

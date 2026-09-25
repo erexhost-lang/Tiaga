@@ -1,6 +1,6 @@
 [project]
 name = "tiaga"
-version = "1.0.1"
+version = "1.0.2"
 authors = [{name = "Seems kushwaha"}]
 description = "A CLI tool"
 readme = "README.md"
@@ -20,6 +20,7 @@ dependencies = [
     "ddgs>=9.13.0",
     "fastmcp>=3.2.3",
     "rich>=14.1.0",
+    "questionary>=2.1.0",
     "twine>=7.0.0",
 ]
 
