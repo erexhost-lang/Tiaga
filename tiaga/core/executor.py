@@ -48,23 +48,6 @@ class Executor:
                 f"tool {step.tool} returned invalid result type: {type(result).__name__}"
             )
 
-        # If the graph is refreshed mid-session, propagate it into runtime + system prompt
-        # so subsequent turns/plans can use updated dependency context.
-        if (
-            step.tool == "project_graph_refresh"
-            and result.success
-            and isinstance(result.metadata, dict)
-            and result.metadata.get("project_graph_context")
-        ):
-            context = str(result.metadata.get("project_graph_context") or "")
-            self.runtime.project_graph_context = context
-            if self.runtime.context_manager and context:
-                header = "# Project Graph (Auto-generated)"
-                base_prompt = self.runtime.context_manager.system_prompt or ""
-                if header in base_prompt:
-                    base_prompt = base_prompt.split(header, 1)[0].rstrip()
-                self.runtime.context_manager.system_prompt = (base_prompt + "\n\n" + context).strip() + "\n"
-
         return ToolExecution(
             call_id=call_id,
             name=step.tool,

@@ -24,7 +24,6 @@ _BUILTIN_TOOL_SPECS: list[tuple[str, str]] = [
     ("YouTubeTranscriptTool", "tiaga.tools_manager.buildin.youtube_scrapping"),
     ("TodosTool", "tiaga.tools_manager.buildin.todo"),
     ("MemoryTool", "tiaga.tools_manager.buildin.memory"),
-    ("ProjectGraphRefreshTool", "tiaga.tools_manager.buildin.project_graph_refresh"),
 ]
 
 

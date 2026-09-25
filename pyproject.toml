@@ -1,6 +1,6 @@
 [project]
 name = "tiaga"
-version = "0.2.32"
+version = "1.0.1"
 authors = [{name = "Seems kushwaha"}]
 description = "A CLI tool"
 readme = "README.md"
@@ -20,6 +20,7 @@ dependencies = [
     "ddgs>=9.13.0",
     "fastmcp>=3.2.3",
     "rich>=14.1.0",
+    "twine>=7.0.0",
 ]
 
 [project.optional-dependencies]
@@ -43,7 +44,6 @@ multi-lang = [
 ]
 [project.scripts]
 tiaga = "tiaga.main:main"
-tiaga-graph = "tiaga.main:graph_cli"
 
 [tool.setuptools.packages.find]
 # Avoid accidentally packaging generated artifacts like ./project_graph.

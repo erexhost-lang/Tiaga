@@ -15,7 +15,6 @@ from tiaga.config.loader import load_config, update_config
 from tiaga.utils.errors import ConfigError
 from tiaga.tracing.trace import Trace
 from tiaga.agent.agent import Agent, AgentEventType
-from tiaga.analysis.graph_builder import DependencyGraphBuilder
 from tiaga.ui.minimal import ModernUI
 
 
@@ -249,8 +248,6 @@ class CLI:
                 "  /checkpoint",
                 "  /checkpoints <session_id>",
                 "  /restore  <checkpoint_id>",
-                "  /graph [DIR] [--format json|dot|summary|md|tree]",
-                "           [--output FILE] [--show-cycles] [--module PATH]",
             ]))
 
         # ── Session / history ─────────────────────────────────────────────────
@@ -442,117 +439,10 @@ class CLI:
             else:
                 self._ui_note("no active session")
 
-        # ── Graph ─────────────────────────────────────────────────────────────
-
-        elif cmd == "/graph":
-            directory   = "."
-            fmt         = "summary"
-            output: str | None = None
-            show_cycles = False
-            module: str | None = None
-
-            try:
-                tokens = shlex.split(args)
-            except ValueError as exc:
-                self._ui_note(f"invalid arguments: {exc}")
-                return True
-
-            i = 0
-            while i < len(tokens):
-                tok = tokens[i]
-                if tok in ("--format", "-f"):
-                    if i + 1 >= len(tokens):
-                        self._ui_note("--format requires a value")
-                        return True
-                    fmt = tokens[i + 1]; i += 2
-                elif tok in ("--output", "-o"):
-                    if i + 1 >= len(tokens):
-                        self._ui_note("--output requires a value")
-                        return True
-                    output = tokens[i + 1]; i += 2
-                elif tok == "--show-cycles":
-                    show_cycles = True; i += 1
-                elif tok in ("--module", "-m"):
-                    if i + 1 >= len(tokens):
-                        self._ui_note("--module requires a value")
-                        return True
-                    module = tokens[i + 1]; i += 2
-                elif tok.startswith("-"):
-                    self._ui_note(f"unknown option: {tok}")
-                    return True
-                elif directory == ".":
-                    directory = tok; i += 1
-                else:
-                    self._ui_note(f"unexpected argument: {tok}")
-                    return True
-
-            try:
-                output_path, size_bytes = _run_graph(
-                    directory=directory,
-                    format=fmt,
-                    output=output,
-                    show_cycles=show_cycles,
-                    module=module,
-                    cwd=self.config.cwd,
-                )
-                self._ui_note(f"graph saved: {output_path}  ({size_bytes} bytes)")
-            except Exception as exc:
-                self._ui_note(f"error generating graph: {exc}")
-                if os.getenv("TIAGA_DEBUG"):
-                    import traceback
-                    traceback.print_exc()
-
         else:
             self._ui_note(f"unknown command: {cmd}  (try /help)")
 
         return True
-
-
-# ── Graph runner ───────────────────────────────────────────────────────────────
-
-def _run_graph(
-    directory: str,
-    format: str = "summary",
-    output: str | None = None,
-    show_cycles: bool = False,
-    module: str | None = None,
-    cwd: Path | None = None,
-) -> tuple[str, int]:
-    base_dir   = (cwd or Path.cwd()).resolve()
-    target_dir = (base_dir / directory).resolve()
-
-    if not target_dir.exists():
-        raise FileNotFoundError(f"directory not found: {target_dir}")
-
-    builder = DependencyGraphBuilder(root_path=str(target_dir))
-    builder.analyze_directory()
-    builder.find_cycles()
-
-    if module:
-        builder.filter_module(module)
-
-    formatters = {
-        "summary": builder.get_summary,
-        "json":    builder.to_json,
-        "dot":     builder.to_dot,
-        "md":      builder.to_markdown,
-        "tree":    builder.to_tree,
-    }
-    if format not in formatters:
-        raise ValueError(f"unknown format '{format}'. valid: {', '.join(formatters)}")
-
-    content = formatters[format]()
-
-    if output:
-        out_path = Path(output)
-    else:
-        graphs_dir = base_dir / "project_graph"
-        graphs_dir.mkdir(parents=True, exist_ok=True)
-        ext = {"json": "json", "dot": "dot", "md": "md", "tree": "txt"}.get(format, "txt")
-        out_path = graphs_dir / f"graph.{ext}"
-
-    out_path.write_text(content if isinstance(content, str) else str(content))
-    return str(out_path), out_path.stat().st_size
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────

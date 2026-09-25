@@ -15,7 +15,6 @@ from tiaga.tools_manager.discovery import ToolDiscoveryManger
 from tiaga.tools_manager.mcp.mcp_manager import MCPManager
 from tiaga.tools_manager.registry import create_default_registry
 from tiaga.tracing.trace import Trace
-from tiaga.analysis.project_graph_context import build_project_graph_context
 
 #session
 
@@ -55,18 +54,6 @@ class Session:
         self.tool_discovery_manager.discover_all()
 
         self.context_manager = ContextManager(self.config,memory=self._load_memory(),tools=self.tool_registry.get_tools())
-        try:
-            self.project_graph_context = build_project_graph_context(self.config.cwd)
-            if self.project_graph_context:
-                # Make the graph available to the executor (LLM step) via system prompt.
-                self.context_manager.system_prompt = (
-                    (self.context_manager.system_prompt or "")
-                    + "\n\n"
-                    + self.project_graph_context
-                )
-        except Exception:
-            # Graph is best-effort context; never block session startup.
-            self.project_graph_context = None
 
     
 
