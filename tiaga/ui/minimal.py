@@ -37,11 +37,14 @@ class ModernUI:
 
     # ── HEADER / WELCOME ──────────────────────────────────────────
 
-    def print_welcome(self):
+    def print_welcome(self, user_display: str | None = None):
         header = Text()
         header.append("TIAGA", style="primary")
         header.append("  •  ", style="dim")
         header.append(self.config.model_name or "no-model", style="secondary")
+        if user_display:
+            header.append("  •  ", style="dim")
+            header.append(user_display, style="muted")
 
         panel = Panel(
             Align.center(header),

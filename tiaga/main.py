@@ -19,9 +19,11 @@ from tiaga.cloud.auto_healer import AutoHealer
 from tiaga.cloud.bundler import create_source_bundle
 from tiaga.cloud.client import CloudClient, CloudClientError
 from tiaga.cloud.config import (
+    DEFAULT_API_URL,
     AuthState,
     LinkedProject,
     clear_auth,
+    get_default_api_url,
     get_linked_project,
     load_auth,
     save_auth,
@@ -126,8 +128,8 @@ class CLI:
 
     # ── Run loops ──────────────────────────────────────────────────────────────
 
-    async def run_interactive(self, resume_id: str | None = None):
-        self.ui.print_welcome()
+    async def run_interactive(self, resume_id: str | None = None, user_display: str | None = None):
+        self.ui.print_welcome(user_display=user_display)
 
         async with Agent(self.config, self.ui.handle_confirmation) as agent:
             self.agent = agent
@@ -522,6 +524,10 @@ def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False)
     if ctx.invoked_subcommand:
         return
 
+    # Enforce authentication before entering interactive session or running prompt
+    auth = ensure_authenticated()
+    user_display = auth.email or auth.name
+
     prompt = " ".join(ctx.args).strip() if getattr(ctx, "args", None) else None
     if not prompt:
         prompt = None
@@ -550,7 +556,7 @@ def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False)
         if result is None:
             raise SystemExit(1)
     else:
-        asyncio.run(cli.run_interactive(resume_id=resume_id))
+        asyncio.run(cli.run_interactive(resume_id=resume_id, user_display=user_display))
 
 
 @main.command("chat")
@@ -560,6 +566,9 @@ def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False)
 @click.pass_context
 def chat_cmd(ctx: click.Context, prompt: str | None = None, cwd: Path | None = None, resume_flag: bool = False):
     """Chat with Tiaga AI assistant or execute a single prompt."""
+    auth = ensure_authenticated()
+    user_display = auth.email or auth.name
+
     target_cwd = cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()
     try:
         config = load_config(target_cwd, require_api=bool(prompt))
@@ -583,7 +592,7 @@ def chat_cmd(ctx: click.Context, prompt: str | None = None, cwd: Path | None = N
         if result is None:
             raise SystemExit(1)
     else:
-        asyncio.run(cli.run_interactive(resume_id=resume_id))
+        asyncio.run(cli.run_interactive(resume_id=resume_id, user_display=user_display))
 
 
 @main.command("resume")
@@ -592,6 +601,9 @@ def chat_cmd(ctx: click.Context, prompt: str | None = None, cwd: Path | None = N
 @click.pass_context
 def resume_cmd(ctx: click.Context, session_id: str | None = None, cwd: Path | None = None):
     """Resume a previous session with interactive fuzzy selector."""
+    auth = ensure_authenticated()
+    user_display = auth.email or auth.name
+
     target_cwd = (cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()).resolve()
     try:
         config = load_config(target_cwd, require_api=False)
@@ -606,7 +618,7 @@ def resume_cmd(ctx: click.Context, session_id: str | None = None, cwd: Path | No
             return
 
     cli = CLI(config)
-    asyncio.run(cli.run_interactive(resume_id=session_id))
+    asyncio.run(cli.run_interactive(resume_id=session_id, user_display=user_display))
 
 
 # ── Cloud & Ecosystem Commands (Blockhost, Trivia, Xania) ──────────────────────
@@ -614,24 +626,40 @@ def resume_cmd(ctx: click.Context, session_id: str | None = None, cwd: Path | No
 @main.command("login")
 @click.option("--email", help="Trivia / Blockhost account email")
 @click.option("--password", hide_input=True, help="Account password")
-@click.option("--api", default=None, help="Trivia API URL (default: http://127.0.0.1:8000)")
+@click.option("--api", default=None, help=f"Trivia API URL (default: {DEFAULT_API_URL})")
 def login_cmd(email: str | None, password: str | None, api: str | None):
     """Authenticate Tiaga with your Trivia / Blockhost cloud account."""
-    api_url = api or os.getenv("TRIVIA_API_URL") or "http://127.0.0.1:8000"
+    api_url = api or get_default_api_url()
     if email and password:
         client = CloudClient(api_url=api_url)
         console = Console()
-        with console.status("[cyan]Authenticating...[/cyan]"):
-            try:
+        try:
+            with console.status("[cyan]Authenticating...[/cyan]"):
                 resp = client.login(email.strip(), password)
-                token = resp["access_token"]
-                profile = client.get_me()
-                name = profile.get("name", email.split("@")[0])
-                save_auth(token, email.strip(), name, api_url)
-                console.print(f"[bold green]✔[/bold green] Logged in as [bold white]{name}[/bold white] [dim]<{email}>[/dim]")
-            except Exception as err:
+        except CloudClientError as err:
+            if err.status_code == 403 and "verification_required" in (err.response_text or ""):
+                import questionary
+                console.print("\n[bold yellow]! Email Verification Required[/bold yellow]")
+                console.print(f"[dim]A 6-digit verification code has been sent to {email}.[/dim]\n")
+                otp = questionary.text("Enter 6-digit verification code:", style=CUSTOM_STYLE).ask()
+                if not otp:
+                    raise SystemExit(1)
+                with console.status("[cyan]Verifying code...[/cyan]"):
+                    try:
+                        resp = client.verify_email(email.strip(), otp.strip())
+                    except CloudClientError as v_err:
+                        console.print(f"[bold red]✗ Verification failed:[/bold red] {v_err}")
+                        raise SystemExit(1)
+            else:
                 console.print(f"[bold red]✗ Login failed:[/bold red] {err}")
                 raise SystemExit(1)
+
+        token = resp["access_token"]
+        refresh_token = resp.get("refresh_token", "")
+        profile = client.get_me()
+        name = profile.get("name", email.split("@")[0])
+        save_auth(token, email.strip(), name, api_url, refresh_token)
+        console.print(f"[bold green]✔[/bold green] Logged in as [bold white]{name}[/bold white] [dim]<{email}>[/dim]")
     else:
         ensure_authenticated(api_url=api_url)
 
@@ -697,7 +725,7 @@ def unlink_cmd(ctx: click.Context, cwd: Path | None = None):
 def projects_cmd(api: str | None = None):
     """List all your projects on Blockhost Cloud."""
     console = Console()
-    auth = ensure_authenticated(api_url=api or "http://127.0.0.1:8000")
+    auth = ensure_authenticated(api_url=api)
     client = CloudClient(api_url=auth.api_url, token=auth.access_token)
 
     with console.status("[cyan]Fetching projects...[/cyan]"):
@@ -727,20 +755,25 @@ def projects_cmd(api: str | None = None):
 
 @main.command("pull")
 @click.argument("project_id", required=False)
-@click.option("--dest", "-d", default=".", help="Destination directory to save project files")
+@click.option("--dest", "-d", default=None, help="Destination directory (defaults to ./<project-name> or current directory if already inside project)")
 @click.option("--api", default=None, help="Trivia API URL")
-def pull_cmd(project_id: str | None, dest: str, api: str | None):
-    """Pull project files from Trivia into current directory."""
+def pull_cmd(project_id: str | None, dest: str | None, api: str | None):
+    """Pull project files from Trivia into local directory."""
     console = Console()
-    dest_dir = Path(dest).resolve()
-    dest_dir.mkdir(parents=True, exist_ok=True)
-
-    auth = ensure_authenticated(api_url=api or "http://127.0.0.1:8000")
+    auth = ensure_authenticated(api_url=api)
     client = CloudClient(api_url=auth.api_url, token=auth.access_token)
 
     target_id = project_id
+    if target_id:
+        import re
+        uuid_match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", target_id)
+        if uuid_match:
+            target_id = uuid_match.group(1)
+        elif "/" in target_id:
+            target_id = target_id.rstrip("/").split("/")[-1]
+
     if not target_id:
-        linked = get_linked_project(dest_dir)
+        linked = get_linked_project(Path.cwd())
         if linked:
             target_id = linked.project_id
         else:
@@ -757,10 +790,56 @@ def pull_cmd(project_id: str | None, dest: str, api: str | None):
             if not target_id:
                 return
 
+    # Determine destination directory
+    if dest is not None:
+        dest_dir = Path(dest).resolve()
+    else:
+        # If current directory is already linked to this project, pull in-place
+        current_linked = get_linked_project(Path.cwd())
+        if current_linked and current_linked.project_id == target_id:
+            dest_dir = Path.cwd().resolve()
+        else:
+            # Create a dedicated directory named after the project (like git clone)
+            import re
+            proj_name = target_id[:8]
+            try:
+                for p in client.list_projects():
+                    if p.get("id") == target_id:
+                        proj_name = p.get("name", proj_name)
+                        break
+            except Exception:
+                pass
+            slug = re.sub(r"[^a-z0-9_-]+", "-", proj_name.lower()).strip("-") or "project"
+            dest_dir = (Path.cwd() / slug).resolve()
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
     with console.status(f"[cyan]Pulling files from project {target_id}...[/cyan]"):
         try:
             count = client.pull_project_files(target_id, dest_dir)
             console.print(f"[bold green]✔[/bold green] Successfully pulled [bold cyan]{count}[/bold cyan] files into [dim]{dest_dir}[/dim]!")
+            
+            # Automatically link if not yet linked
+            if not get_linked_project(dest_dir):
+                proj_name = target_id[:8]
+                try:
+                    for p in client.list_projects():
+                        if p.get("id") == target_id:
+                            proj_name = p.get("name", proj_name)
+                            break
+                except Exception:
+                    pass
+                preset = detect_framework(dest_dir)
+                linked = LinkedProject(
+                    project_id=target_id,
+                    project_name=proj_name,
+                    framework=preset.name,
+                    entrypoint=preset.entrypoint,
+                    port=preset.default_port,
+                    api_url=client.api_url,
+                )
+                save_linked_project(linked, dest_dir)
+                console.print(f"[dim]Linked directory to [bold cyan]{proj_name}[/bold cyan] (.blockhost/project.json)[/dim]")
         except Exception as exc:
             console.print(f"[bold red]✗ Pull failed:[/bold red] {exc}")
 
@@ -779,20 +858,56 @@ def dev_cmd(ctx: click.Context, port: int | None, no_reload: bool, cwd: Path | N
 @main.command("deploy")
 @click.option("--dir", "-d", default=None, help="Project directory to deploy")
 @click.option("--prod", is_flag=True, default=True, help="Deploy to production")
+@click.option("--token", "-t", default=None, envvar=["BLOCKHOST_TOKEN", "TIAGA_TOKEN"], help="Auth token for headless CI/CD mode")
+@click.option("--yes", "-y", is_flag=True, default=False, help="Non-interactive mode; auto-confirm all prompts")
+@click.option("--project-id", default=None, help="Specific project ID to deploy to (headless mode)")
+@click.option("--project-name", default=None, help="Project name override for automatic provisioning")
 @click.pass_context
-def deploy_cmd(ctx: click.Context, dir: str | None, prod: bool):
+def deploy_cmd(
+    ctx: click.Context,
+    dir: str | None,
+    prod: bool,
+    token: str | None,
+    yes: bool,
+    project_id: str | None,
+    project_name: str | None,
+):
     """Deploy current project to Blockhost Cloud PaaS with Caddy Dynamic TLS."""
     console = Console()
     target_dir = Path(dir).resolve() if dir else (ctx.obj.get("cwd") if ctx.obj else Path.cwd()).resolve()
 
-    # 1. Authenticate
-    auth = ensure_authenticated()
-    client = CloudClient(api_url=auth.api_url, token=auth.access_token)
+    # 1. Authenticate (Headless token support or interactive wizard)
+    if token:
+        api_url = os.getenv("BLOCKHOST_API_URL") or os.getenv("TRIVIA_API_URL") or DEFAULT_API_URL
+        client = CloudClient(api_url=api_url, token=token)
+        try:
+            profile = client.get_me()
+            auth = AuthState(access_token=token, email=profile.get("email"), name=profile.get("name"), api_url=api_url)
+        except Exception as e:
+            console.print(f"[bold red]✗ Invalid token supplied for CI/CD mode:[/bold red] {e}")
+            raise SystemExit(1)
+    else:
+        auth = ensure_authenticated()
+        client = CloudClient(api_url=auth.api_url, token=auth.access_token)
 
     # 2. Get or prompt project link
     linked = get_linked_project(target_dir)
     if not linked:
-        linked = prompt_project_setup(target_dir, client)
+        if yes or project_id:
+            # Non-interactive headless project link
+            p_name = project_name or target_dir.name
+            if project_id:
+                linked = LinkedProject(project_id=project_id, project_name=p_name)
+            else:
+                try:
+                    res = client.create_project(name=p_name, description=f"Deployed via Tiaga CI from {target_dir.name}")
+                    linked = LinkedProject(project_id=res["id"], project_name=p_name)
+                except Exception as e:
+                    console.print(f"[bold red]✗ Failed to auto-provision project in CI mode:[/bold red] {e}")
+                    raise SystemExit(1)
+            save_linked_project(target_dir, linked)
+        else:
+            linked = prompt_project_setup(target_dir, client)
 
     healer = AutoHealer(target_dir)
 
@@ -834,12 +949,14 @@ def deploy_cmd(ctx: click.Context, dir: str | None, prod: bool):
         fix_suggestion = healer.diagnose_and_suggest_fix(error_log)
         if fix_suggestion and fix_suggestion.get("type") == "missing_package" and healer.can_attempt():
             console.print(f"\n[yellow]⚠ Detected deployment issue: {fix_suggestion['description']}[/yellow]")
-            import questionary
-            confirm_fix = questionary.confirm(
-                f"Auto-Heal: {fix_suggestion['action']} and redeploy? (Attempt {healer.attempts+1}/{healer.MAX_ATTEMPTS})",
-                default=True,
-                style=CUSTOM_STYLE,
-            ).ask()
+            confirm_fix = yes
+            if not yes:
+                import questionary
+                confirm_fix = questionary.confirm(
+                    f"Auto-Heal: {fix_suggestion['action']} and redeploy? (Attempt {healer.attempts+1}/{healer.MAX_ATTEMPTS})",
+                    default=True,
+                    style=CUSTOM_STYLE,
+                ).ask()
             if confirm_fix:
                 applied = healer.apply_package_fix(fix_suggestion["package"])
                 if applied:
@@ -878,6 +995,14 @@ def logs_cmd(ctx: click.Context, project_id: str | None = None, lines: int = 50,
     client = CloudClient(api_url=auth.api_url, token=auth.access_token)
 
     target_id = project_id
+    if target_id:
+        import re
+        uuid_match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", target_id)
+        if uuid_match:
+            target_id = uuid_match.group(1)
+        elif "/" in target_id:
+            target_id = target_id.rstrip("/").split("/")[-1]
+
     if not target_id:
         linked = get_linked_project(target_cwd)
         if linked:
@@ -915,6 +1040,8 @@ def demo_cmd():
     app = DemoChatScreen()
     app.run()
 
+
+main.add_command(deploy_cmd, name="up")
 
 if __name__ == "__main__":
     main()

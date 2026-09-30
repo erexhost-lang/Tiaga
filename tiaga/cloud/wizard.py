@@ -8,7 +8,7 @@ import questionary
 from rich.console import Console
 
 from tiaga.cloud.client import CloudClient, CloudClientError
-from tiaga.cloud.config import AuthState, LinkedProject, load_auth, save_auth, save_linked_project
+from tiaga.cloud.config import AuthState, LinkedProject, get_default_api_url, load_auth, save_auth, save_linked_project
 from tiaga.cloud.detector import detect_framework
 
 console = Console()
@@ -25,18 +25,35 @@ CUSTOM_STYLE = questionary.Style([
 ])
 
 
-def ensure_authenticated(api_url: str = "http://127.0.0.1:8000") -> AuthState:
+def ensure_authenticated(api_url: str | None = None) -> AuthState:
     auth = load_auth()
-    client = CloudClient(api_url=api_url, token=auth.access_token if auth else None)
+    target_api = api_url or (auth.api_url if auth else None) or get_default_api_url()
+    client = CloudClient(api_url=target_api, token=auth.access_token if auth else None)
 
     if auth and auth.is_authenticated():
         try:
             profile = client.get_me()
-            auth.name = profile.get("name", auth.name)
+            auth.name = profile.get("name") or profile.get("nickname") or auth.name
             auth.email = profile.get("email", auth.email)
+            auth.api_url = target_api
             return auth
         except Exception:
-            # Token expired or invalid, proceed to login prompt
+            # Access token expired or invalid — try the stored refresh token
+            # (the server rotates it on use) before forcing full re-login.
+            if auth.refresh_token:
+                try:
+                    refreshed = client.refresh(auth.refresh_token)
+                    auth.access_token = refreshed.get("access_token") or auth.access_token
+                    auth.refresh_token = refreshed.get("refresh_token") or auth.refresh_token
+                    profile = client.get_me()
+                    auth.name = profile.get("name") or profile.get("nickname") or auth.name
+                    auth.email = profile.get("email", auth.email)
+                    auth.api_url = target_api
+                    save_auth(auth.access_token, auth.email, auth.name, target_api, auth.refresh_token)
+                    return auth
+                except Exception:
+                    pass
+            # No refresh token or refresh failed — proceed to login prompt
             pass
 
     console.print("\n[bold cyan]▲ Tiaga CLI[/bold cyan] [dim]• Blockhost Cloud Platform[/dim]")
@@ -54,18 +71,37 @@ def ensure_authenticated(api_url: str = "http://127.0.0.1:8000") -> AuthState:
     if not password:
         raise SystemExit(1)
 
-    with console.status("[cyan]Authenticating...[/cyan]"):
-        try:
+    try:
+        with console.status("[cyan]Authenticating...[/cyan]"):
             resp = client.login(email.strip(), password)
-            token = resp["access_token"]
-            profile = client.get_me()
-            name = profile.get("name", email.split("@")[0])
-            save_auth(token, email.strip(), name, api_url)
-            console.print(f"[bold green]✔[/bold green] Logged in as [bold white]{name}[/bold white] [dim]<{email}>[/dim]\n")
-            return AuthState(access_token=token, email=email, name=name, api_url=api_url)
-        except CloudClientError as err:
+    except CloudClientError as err:
+        if err.status_code == 403 and "verification_required" in (err.response_text or ""):
+            console.print("\n[bold yellow]! Email Verification Required[/bold yellow]")
+            console.print(f"[dim]A 6-digit verification code has been sent to {email}.[/dim]\n")
+            otp = questionary.text(
+                "Enter 6-digit verification code:",
+                validate=lambda t: True if len(t.strip()) >= 4 else "Please enter your code.",
+                style=CUSTOM_STYLE,
+            ).ask()
+            if not otp:
+                raise SystemExit(1)
+            with console.status("[cyan]Verifying code...[/cyan]"):
+                try:
+                    resp = client.verify_email(email.strip(), otp.strip())
+                except CloudClientError as v_err:
+                    console.print(f"[bold red]✗ Verification failed:[/bold red] {v_err}")
+                    raise SystemExit(1)
+        else:
             console.print(f"[bold red]✗ Login failed:[/bold red] {err}")
             raise SystemExit(1)
+
+    token = resp["access_token"]
+    refresh_token = resp.get("refresh_token", "")
+    profile = client.get_me()
+    name = profile.get("name") or profile.get("nickname") or email.split("@")[0]
+    save_auth(token, email.strip(), name, target_api, refresh_token)
+    console.print(f"[bold green]✔[/bold green] Logged in as [bold white]{name}[/bold white] [dim]<{email}>[/dim]\n")
+    return AuthState(access_token=token, email=email, name=name, api_url=target_api, refresh_token=refresh_token)
 
 
 def prompt_project_setup(cwd: Path, client: CloudClient) -> LinkedProject:

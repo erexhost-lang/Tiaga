@@ -1,6 +1,6 @@
 [project]
 name = "tiaga"
-version = "1.0.2"
+version = "1.0.5"
 authors = [{name = "Seems kushwaha"}]
 description = "A CLI tool"
 readme = "README.md"

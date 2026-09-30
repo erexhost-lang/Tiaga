@@ -474,18 +474,7 @@ class TUI:
             disp = truncate_text(output or "", self.config.model_name, 400)
             blocks.append(Syntax(disp, "text", theme="monokai", word_wrap=True))
 
-        elif name == "youtube_transcript" and success:
-            parts = []
-            if metadata.get("video_id"):
-                parts.append(f"Video ID: {metadata['video_id']}")
-            if metadata.get("length"):
-                parts.append(f"Length: {metadata['length']} chars")
-            if parts:
-                blocks.append(Text(" ⦁ ".join(parts), style="#6c7086"))
-            if output:
-                blocks.append(Syntax(output, "text", theme="monokai", word_wrap=True))
-            else:
-                blocks.append(Text("No transcript found.", style="#6c7086"))
+
 
         elif success and output:
             blocks.append(Text(output, style="#cdd6f4"))

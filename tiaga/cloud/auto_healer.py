@@ -18,6 +18,27 @@ PACKAGE_ALIASES: dict[str, str] = {
 }
 
 
+VALID_PYPI_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]*[a-zA-Z0-9]$")
+
+# Standard library and internal modules that must NEVER be installed from PyPI
+BANNED_PACKAGES: set[str] = {
+    "sys", "os", "posix", "nt", "subprocess", "shutil", "ctypes", "builtins",
+    "pty", "socket", "math", "time", "json", "re", "threading", "multiprocessing",
+    "asyncio", "typing", "pathlib", "itertools", "functools", "collections",
+    "importlib", "gc", "dis", "traceback", "inspect", "platform", "signal",
+    "pickle", "marshal", "copy", "errno", "io", "string", "struct", "unittest",
+}
+
+
+def sanitize_package_name(pkg: str) -> str | None:
+    cleaned = pkg.strip().lower()
+    if cleaned in BANNED_PACKAGES:
+        return None
+    if len(cleaned) <= 100 and VALID_PYPI_NAME.match(cleaned) and not cleaned.startswith("-"):
+        return cleaned
+    return None
+
+
 class AutoHealer:
     MAX_ATTEMPTS = 2
 
@@ -38,11 +59,16 @@ class AutoHealer:
         if match:
             raw_module = match.group(1).split(".")[0]
             pkg_name = PACKAGE_ALIASES.get(raw_module, raw_module)
+            clean_name = sanitize_package_name(pkg_name)
+            if not clean_name:
+                console.print(f"[yellow]⚠ AutoHealer detected module '{raw_module}' but rejected package name as unsafe.[/yellow]")
+                return None
+
             return {
                 "type": "missing_package",
-                "package": pkg_name,
-                "description": f"Missing Python package '{pkg_name}' imported by your application.",
-                "action": f"Append '{pkg_name}' to requirements.txt",
+                "package": clean_name,
+                "description": f"Missing Python package '{clean_name}' imported by your application.",
+                "action": f"Append '{clean_name}' to requirements.txt",
             }
 
         # 2. Syntax Error
@@ -58,8 +84,13 @@ class AutoHealer:
         return None
 
     def apply_package_fix(self, package_name: str) -> bool:
+        clean_name = sanitize_package_name(package_name)
+        if not clean_name:
+            console.print(f"[bold red]✗ Refusing to patch requirements.txt: unsafe package name '{package_name}'[/bold red]")
+            return False
+
         req_path = self.cwd / "requirements.txt"
-        package_line = package_name.strip()
+        package_line = clean_name
 
         try:
             existing = ""

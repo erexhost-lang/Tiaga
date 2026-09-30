@@ -13,12 +13,20 @@ PROJECT_CONFIG_FILE = "project.json"
 LEGACY_CONFIG_DIR = ".tiaga"
 
 
+DEFAULT_API_URL = "https://trivia.ryzn.pro"
+
+
+def get_default_api_url() -> str:
+    return os.getenv("TRIVIA_API_URL") or os.getenv("BLOCKHOST_API_URL") or DEFAULT_API_URL
+
+
 @dataclass
 class AuthState:
     access_token: str
     email: str
     name: str = ""
-    api_url: str = "http://127.0.0.1:8000"
+    api_url: str = DEFAULT_API_URL
+    refresh_token: str = ""
 
     def is_authenticated(self) -> bool:
         return bool(self.access_token and self.access_token.strip())
@@ -31,7 +39,7 @@ class LinkedProject:
     framework: str = "xania"
     entrypoint: str = "main:app"
     port: int = 8000
-    api_url: str = "http://127.0.0.1:8000"
+    api_url: str = DEFAULT_API_URL
     created_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -47,23 +55,28 @@ class LinkedProject:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LinkedProject:
+        api_url = data.get("apiUrl") or data.get("api_url") or get_default_api_url()
+        if api_url in ("http://127.0.0.1:8000", "http://localhost:8000") and not (
+            os.getenv("TRIVIA_API_URL") or os.getenv("BLOCKHOST_API_URL")
+        ):
+            api_url = DEFAULT_API_URL
         return cls(
             project_id=data.get("projectId") or data.get("project_id", ""),
             project_name=data.get("projectName") or data.get("project_name", ""),
             framework=data.get("framework", "xania"),
             entrypoint=data.get("entrypoint", "main:app"),
             port=int(data.get("port", 8000)),
-            api_url=data.get("apiUrl") or data.get("api_url", "http://127.0.0.1:8000"),
+            api_url=api_url,
             created_at=data.get("createdAt") or data.get("created_at", ""),
         )
 
 
 def load_auth() -> AuthState | None:
     env_token = os.getenv("TRIVIA_TOKEN") or os.getenv("BLOCKHOST_TOKEN")
-    api_url = os.getenv("BLOCKHOST_API_URL") or os.getenv("TRIVIA_API_URL") or "http://127.0.0.1:8000"
+    default_api = get_default_api_url()
 
     if env_token:
-        return AuthState(access_token=env_token, email="env-user", name="Environment User", api_url=api_url)
+        return AuthState(access_token=env_token, email="env-user", name="Environment User", api_url=default_api)
 
     if not AUTH_FILE.exists():
         return None
@@ -73,24 +86,40 @@ def load_auth() -> AuthState | None:
         token = data.get("access_token")
         if not token:
             return None
+        saved_api = data.get("api_url")
+        if not saved_api or (
+            saved_api in ("http://127.0.0.1:8000", "http://localhost:8000")
+            and not (os.getenv("TRIVIA_API_URL") or os.getenv("BLOCKHOST_API_URL"))
+        ):
+            saved_api = default_api
+
         return AuthState(
             access_token=token,
             email=data.get("email", ""),
             name=data.get("name", ""),
-            api_url=data.get("api_url") or api_url,
+            api_url=saved_api,
+            refresh_token=data.get("refresh_token", ""),
         )
     except Exception:
         return None
 
 
-def save_auth(token: str, email: str, name: str = "", api_url: str = "http://127.0.0.1:8000") -> None:
+def save_auth(
+    token: str,
+    email: str,
+    name: str = "",
+    api_url: str | None = None,
+    refresh_token: str = "",
+) -> None:
     AUTH_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "access_token": token,
         "email": email,
         "name": name,
-        "api_url": api_url,
+        "api_url": api_url or get_default_api_url(),
     }
+    if refresh_token:
+        payload["refresh_token"] = refresh_token
     AUTH_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.chmod(AUTH_FILE, 0o600)
 

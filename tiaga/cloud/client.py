@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 from typing import Any
 import httpx
@@ -14,8 +15,9 @@ class CloudClientError(Exception):
 
 
 class CloudClient:
-    def __init__(self, api_url: str = "http://127.0.0.1:8000", token: str | None = None, timeout: float = 15.0):
-        self.api_url = api_url.rstrip("/")
+    def __init__(self, api_url: str | None = None, token: str | None = None, timeout: float = 15.0):
+        url = api_url or os.getenv("TRIVIA_API_URL") or os.getenv("BLOCKHOST_API_URL") or "https://trivia.ryzn.pro"
+        self.api_url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
 
@@ -42,13 +44,73 @@ class CloudClient:
         except httpx.RequestError as exc:
             raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
 
+    def verify_email(self, email: str, otp: str) -> dict[str, Any]:
+        url = f"{self.api_url}/api/auth/verify-email"
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(url, json={"email": email, "otp": otp})
+                if resp.status_code == 200:
+                    data = resp.json()
+                    self.token = data.get("access_token")
+                    return data
+                raise CloudClientError(
+                    f"Verification failed: {resp.text}",
+                    status_code=resp.status_code,
+                    response_text=resp.text,
+                )
+        except httpx.RequestError as exc:
+            raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
+
+    def resend_verification(self, email: str) -> dict[str, Any]:
+        url = f"{self.api_url}/api/auth/resend-verification"
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(url, json={"email": email})
+                if resp.status_code == 200:
+                    return resp.json()
+                raise CloudClientError(
+                    f"Failed to resend verification: {resp.text}",
+                    status_code=resp.status_code,
+                    response_text=resp.text,
+                )
+        except httpx.RequestError as exc:
+            raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
+
+    def refresh(self, refresh_token: str) -> dict[str, Any]:
+        """Exchange a refresh token for a new access token.
+
+        The server rotates refresh tokens: the response's refresh_token must
+        replace the stored one, and the presented token cannot be reused.
+        """
+        url = f"{self.api_url}/api/auth/refresh"
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(url, json={"refresh_token": refresh_token})
+                if resp.status_code == 200:
+                    data = resp.json()
+                    self.token = data.get("access_token")
+                    return data
+                raise CloudClientError(
+                    f"Token refresh failed: {resp.text}",
+                    status_code=resp.status_code,
+                    response_text=resp.text,
+                )
+        except httpx.RequestError as exc:
+            raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
+
     def get_me(self) -> dict[str, Any]:
         url = f"{self.api_url}/api/auth/me"
         try:
             with httpx.Client(timeout=self.timeout, headers=self._get_headers()) as client:
                 resp = client.get(url)
                 if resp.status_code == 200:
-                    return resp.json()
+                    data = resp.json()
+                    # Normalize Blockhost (`nickname`) and Trivia (`name`) profiles.
+                    if not data.get("name") and data.get("nickname"):
+                        data["name"] = data["nickname"]
+                    if not data.get("nickname") and data.get("name"):
+                        data["nickname"] = data["name"]
+                    return data
                 raise CloudClientError(
                     f"Failed to fetch user profile: {resp.text}",
                     status_code=resp.status_code,
@@ -133,6 +195,13 @@ class CloudClient:
         dest_dir = dest_dir.resolve()
         dest_dir.mkdir(parents=True, exist_ok=True)
 
+        import re
+        uuid_match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", project_id)
+        if uuid_match:
+            project_id = uuid_match.group(1)
+        elif "/" in project_id:
+            project_id = project_id.rstrip("/").split("/")[-1]
+
         url = f"{self.api_url}/api/projects/{project_id}/files"
         try:
             with httpx.Client(timeout=self.timeout, headers=self._get_headers()) as client:
@@ -159,6 +228,13 @@ class CloudClient:
             raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
 
     def get_logs(self, project_id: str, lines: int = 50) -> list[str]:
+        import re
+        uuid_match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", project_id)
+        if uuid_match:
+            project_id = uuid_match.group(1)
+        elif "/" in project_id:
+            project_id = project_id.rstrip("/").split("/")[-1]
+
         url = f"{self.api_url}/api/projects/{project_id}/logs?lines={lines}"
         try:
             with httpx.Client(timeout=self.timeout, headers=self._get_headers()) as client:

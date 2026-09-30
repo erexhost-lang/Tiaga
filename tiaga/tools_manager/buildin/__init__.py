@@ -21,7 +21,7 @@ _BUILTIN_TOOL_SPECS: list[tuple[str, str]] = [
     ("GlobTool", "tiaga.tools_manager.buildin.glob"),
     ("WebSearchTool", "tiaga.tools_manager.buildin.websearch"),
     ("WebFetchTool", "tiaga.tools_manager.buildin.webfetch"),
-    ("YouTubeTranscriptTool", "tiaga.tools_manager.buildin.youtube_scrapping"),
+
     ("TodosTool", "tiaga.tools_manager.buildin.todo"),
     ("MemoryTool", "tiaga.tools_manager.buildin.memory"),
 ]
