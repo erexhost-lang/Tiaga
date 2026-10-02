@@ -40,6 +40,7 @@ from .widgets import (
     ApprovalSidebar,
     AssistantMessage,
     ChatInput,
+    UserMessage,
     CommandPalettePopup,
     DiffView,
     FooterBar,
@@ -321,6 +322,22 @@ class ChatScreen(Screen):
         msg = AssistantMessage()
         msg.set_text(text)
         await self._mount_widget(msg)
+
+    async def add_user_text(self, text: str) -> None:
+        """Mount a user prompt line (used when replaying a resumed session)."""
+        await self._mount_widget(UserMessage(text))
+
+    async def clear_messages(self) -> None:
+        """Wipe the transcript (session switch) and reset stream state."""
+        self._tool_blocks.clear()
+        self._current_assistant = None
+        self._assistant_placeholder_active = False
+        self._stream_buffer = ""
+        self._last_response = ""
+        try:
+            await self._scroll().remove_children()
+        except Exception:
+            pass
 
     # ── input handling ─────────────────────────────────────────────────────────
 
@@ -1194,7 +1211,11 @@ class ProviderDialog(Screen):
 
 
 class SessionPickerScreen(Screen):
-    """In-TUI session picker: titles with metadata, Enter to resume."""
+    """In-TUI session picker with search: titles + metadata, Enter to resume.
+
+    Rows are sorted oldest -> newest so the latest session is the bottom row
+    (preselected). Type to filter by title or id.
+    """
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=False),
@@ -1207,7 +1228,7 @@ class SessionPickerScreen(Screen):
     }
     #session-box {
         width: 78;
-        max-height: 24;
+        max-height: 26;
         background: #1e2030;
         border: round #3a3e4e;
         padding: 1 2;
@@ -1219,6 +1240,12 @@ class SessionPickerScreen(Screen):
     }
     #session-esc {
         color: #585b70;
+    }
+    #session-search {
+        height: 3;
+        border: tall #2a2e3e;
+        background: #16181f;
+        margin: 1 0 0 0;
     }
     #session-list {
         height: auto;
@@ -1235,7 +1262,7 @@ class SessionPickerScreen(Screen):
 
     def __init__(self, rows: list[dict[str, Any]], current_id: str = "", **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self._rows = rows
+        self._rows = sorted(rows, key=lambda r: (r.get("updated_at") or ""))
         self._current_id = current_id
         self._result_future: asyncio.Future | None = None
 
@@ -1246,14 +1273,22 @@ class SessionPickerScreen(Screen):
                 Static("esc cancel", id="session-esc"),
                 id="session-head",
             )
+            yield Input(placeholder="Search sessions…", id="session-search")
             yield OptionList(id="session-list")
-            yield Static("↑/↓ move · enter resume · esc cancel", id="session-hint", markup=False)
+            yield Static("type to filter · ↑/↓ move · enter resume · esc cancel", id="session-hint", markup=False)
 
     def on_mount(self) -> None:
+        self._populate()
+        self.query_one("#session-search", Input).focus()
+
+    def _populate(self) -> None:
+        query = self.query_one("#session-search", Input).value.strip().lower()
         listing = self.query_one("#session-list", OptionList)
         listing.clear_options()
         for row in self._rows:
             title = (row.get("title") or "").strip() or "(untitled)"
+            if query and query not in title.lower() and query not in row.get("session_id", "").lower():
+                continue
             updated = (row.get("updated_at") or "")[:16].replace("T", " ")
             line = Text.assemble(
                 (title, "bold #cdd6f4"),
@@ -1263,14 +1298,48 @@ class SessionPickerScreen(Screen):
                 line.append("  ← current", style="#89b4fa bold")
             listing.add_option(Option(line, id=row["session_id"]))
         if listing.option_count:
-            listing.highlighted = len(self._rows) - 1  # latest preselected
+            listing.highlighted = listing.option_count - 1  # latest at bottom, preselected
 
-    def on_option_list_option_selected(self, event: Any) -> None:
-        opt_id = getattr(event.option, "id", None)
+    def _visible_ids(self) -> list[str]:
+        listing = self.query_one("#session-list", OptionList)
+        return [o.id for o in listing.options if o.id]
+
+    def _pick_highlighted(self) -> None:
+        listing = self.query_one("#session-list", OptionList)
+        idx = listing.highlighted
+        if idx is None or not listing.option_count:
+            return
+        try:
+            opt_id = listing.get_option_at_index(idx).id
+        except Exception:
+            return
         if opt_id and self._result_future and not self._result_future.done():
             self._result_future.set_result(opt_id)
         self.app.pop_screen()
-        event.stop()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "session-search":
+            self._populate()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "session-search":
+            self._pick_highlighted()
+
+    def on_key(self, event: Any) -> None:
+        listing = self.query_one("#session-list", OptionList)
+        if event.key == "down" and listing.option_count:
+            listing.action_cursor_down()
+            event.prevent_default()
+            event.stop()
+        elif event.key == "up" and listing.option_count:
+            listing.action_cursor_up()
+            event.prevent_default()
+            event.stop()
+
+    def on_option_list_option_selected(self, event: Any) -> None:
+        if event.option_list.id == "session-list":
+            self._pick_highlighted()
+            event.stop()
 
     def action_cancel(self) -> None:
         if self._result_future and not self._result_future.done():

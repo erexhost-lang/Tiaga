@@ -170,6 +170,12 @@ class _MinimalUICompat:
     def open_model_dialog(self) -> None:
         pass  # minimal UI keeps the text-based /model flow
 
+    def clear_conversation(self) -> None:
+        pass
+
+    def add_user_text(self, text: str) -> None:
+        self._m.post_message(f"❯ {text}")
+
     def shutdown(self) -> None:
         self._m.shutdown()
 
@@ -202,6 +208,31 @@ class CLI:
 
     def _ui_note(self, text: str) -> None:
         self.ui.post_message(text)
+
+    async def _resume_session(self, pm: Any, target_id: str) -> None:
+        """Load, restore and VISUALLY replay a saved session."""
+        snapshot = pm.load_session(target_id)
+        if not snapshot:
+            self._ui_note(f"session not found: {target_id}")
+            return
+        session = await _restore_session_from_snapshot(self.agent, self.config, snapshot)
+        title_part = f"  ({snapshot.title})" if snapshot.title else ""
+        if self._tui_mode:
+            # fresh transcript, then replay the restored conversation so the
+            # switch is visible instead of feeling like nothing happened
+            self.ui.clear_conversation()
+            for msg in snapshot.messages:
+                role = msg.get("role")
+                if role == "user":
+                    self.ui.add_user_text(msg.get("content", ""))
+                elif role == "assistant":
+                    content = (msg.get("content") or "").strip()
+                    if content:
+                        self.ui.post_message(content)
+        self._ui_note(
+            f"session resumed: {session.session_id[:8]}...{title_part}"
+            f"  ·  {len(snapshot.messages)} messages"
+        )
 
     def _apply_provider_config(self, api_key: str | None = None, base_url: str | None = None, model: str | None = None) -> None:
         """Apply provider dialog results to the LIVE config (in place) and persist."""
@@ -522,6 +553,12 @@ class CLI:
 
             if not sessions:
                 self._ui_note("no saved sessions")
+            elif self._tui_mode and hasattr(self.ui, "open_session_picker"):
+                # the listing IS the picker: pick one to resume it
+                current_id = self.agent.session.session_id if self.agent and self.agent.session else ""
+                selected = self.ui.open_session_picker(sessions, current_id)
+                if selected:
+                    await self._resume_session(pm, selected)
             else:
                 current_id = (
                     self.agent.session.session_id
@@ -529,10 +566,7 @@ class CLI:
                     else None
                 )
                 rows = _format_session_rows(sessions, current_id)
-                if linked_proj_id:
-                    self._ui_note("saved sessions for this project (latest at bottom) · /resume to pick")
-                else:
-                    self._ui_note("saved sessions (latest at bottom) · /resume to pick")
+                self._ui_note("saved sessions (latest at bottom) · /resume <id> to resume")
                 for row in rows:
                     self._ui_note(row)
 
@@ -561,13 +595,7 @@ class CLI:
                     return True
                 target_id = resolved
 
-            snapshot = pm.load_session(target_id)
-            if not snapshot:
-                self._ui_note(f"session not found: {target_id}")
-            else:
-                session = await _restore_session_from_snapshot(self.agent, self.config, snapshot)
-                title_part = f"  ({snapshot.title})" if snapshot.title else ""
-                self._ui_note(f"session resumed: {session.session_id[:8]}...{title_part}")
+            await self._resume_session(pm, target_id)
 
         elif cmd == "/checkpoint":
             snapshot = self._build_session_snapshot()

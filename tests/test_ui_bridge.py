@@ -207,3 +207,35 @@ def test_session_rows_title_first_latest_last():
     assert "(0147374c)" in rows[2]                             # short id kept
     # uuids no longer lead any row
     assert all(not r.strip().startswith(("0147", "4ba5", "6d93")) for r in rows)
+
+
+def test_session_picker_search_filter():
+    import asyncio
+
+    from blockhost_cli.ui.app import BlockhostApp, SessionPickerScreen
+
+    async def run():
+        rows = [
+            {"session_id": "a1", "title": "Fix broken tests", "updated_at": "2026-10-02T15:38:00", "turn_count": 2},
+            {"session_id": "b2", "title": "Respond PONG", "updated_at": "2026-10-02T15:34:00", "turn_count": 1},
+            {"session_id": "c3", "title": "Explain capabilities", "updated_at": "2026-10-02T15:29:00", "turn_count": 0},
+        ]
+        app = BlockhostApp(title="pick-test", cwd="/tmp")
+        async with app.run_test(size=(100, 30)) as pilot:
+            picker = SessionPickerScreen(rows=rows, current_id="a1")
+            await app.push_screen(picker)
+            await pilot.pause()
+            # sorted ascending: latest last and preselected
+            ids = [o.id for o in picker.query_one("#session-list").options]
+            assert ids == ["c3", "b2", "a1"]
+            assert picker.query_one("#session-list").highlighted == 2
+            # search filters by title substring
+            picker.query_one("#session-search").value = "pong"
+            picker._populate()
+            assert [o.id for o in picker.query_one("#session-list").options] == ["b2"]
+            # and by id fragment
+            picker.query_one("#session-search").value = "a1"
+            picker._populate()
+            assert [o.id for o in picker.query_one("#session-list").options] == ["a1"]
+
+    asyncio.run(run())

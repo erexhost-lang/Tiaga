@@ -365,6 +365,13 @@ class TUI:
         if self._app_loop and not self._app_loop.is_closed():
             self._post(self._ensure_app().chat_set_model_info, model, provider)
 
+    def clear_conversation(self) -> None:
+        self._post(self._ensure_app().chat.clear_messages)
+
+    def add_user_text(self, text: str) -> None:
+        if text and self._app_loop and not self._app_loop.is_closed():
+            self._call(self._ensure_app().chat.add_user_text(text))
+
     def open_session_picker(self, sessions: list, current_id: str = "") -> str | None:
         """Open the in-TUI session picker; blocks until closed (main thread)."""
         app = self._ensure_app()

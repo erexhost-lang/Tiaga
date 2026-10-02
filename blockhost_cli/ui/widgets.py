@@ -764,3 +764,21 @@ class StatusRow(Static):
             )
         except Exception:
             pass
+
+
+class UserMessage(Static):
+    """A user's prompt rendered in the transcript (distinct from assistant prose)."""
+
+    DEFAULT_CSS = """
+    UserMessage {
+        color: #89b4fa;
+        padding: 0 0 1 1;
+    }
+    """
+
+    def __init__(self, text: str, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._text = text
+
+    def on_mount(self) -> None:
+        self.update(Text.assemble(("❯ ", "#585b70 bold"), (self._text, "")))
