@@ -239,3 +239,36 @@ def test_session_picker_search_filter():
             assert [o.id for o in picker.query_one("#session-list").options] == ["a1"]
 
     asyncio.run(run())
+
+
+def test_swap_session_rewires_orchestrator_context():
+    """Restoring a session must reach the MODEL, not just agent.session."""
+    import asyncio
+
+    from blockhost_cli.agent.agent import Agent
+    from blockhost_cli.agent.session import Session
+    from blockhost_cli.config.config import Config
+
+    async def run():
+        config = Config(mcp_servers={})
+        agent = Agent(config)
+        await agent.session.initialize()
+        await agent.__aenter__()
+        old_cm = agent.orchestrator.runtime.context_manager
+        old_cm.add_user_message("older conversation")
+
+        new_session = Session(config=config)
+        await new_session.initialize()
+        new_session.context_manager.add_user_message("restored message one")
+        new_session.context_manager.add_assistant_message("restored answer")
+        await agent.swap_session(new_session)
+
+        assert agent.session is new_session
+        # the orchestrator's runtime now points at the NEW context manager
+        assert agent.orchestrator.runtime.context_manager is new_session.context_manager
+        assert agent.orchestrator.runtime.context_manager is not old_cm
+        msgs = agent.orchestrator.runtime.context_manager.get_messages()
+        assert any("restored message one" in str(m) for m in msgs)
+        await agent.__aexit__(None, None, None)
+
+    asyncio.run(run())

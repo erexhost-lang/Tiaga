@@ -71,9 +71,7 @@ async def _restore_session_from_snapshot(agent: Agent, config: Config, snapshot:
                 msg.get("tool_call_id", ""), msg.get("content", "")
             )
 
-    await agent.session.mcp_manager.shutdown()
-    await agent.session.client.close_client()
-    agent.session = session
+    await agent.swap_session(session)
     return session
 
 

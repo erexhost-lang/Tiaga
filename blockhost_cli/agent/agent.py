@@ -39,6 +39,32 @@ class Agent:
         self.session.trace_system.trace_after_agent(message, final_response)
         await self.session.hook_system.trigger_after_agent(message, final_response)
 
+    async def swap_session(self, new_session: Session) -> None:
+        """Replace the live session mid-run and rebuild the orchestrator runtime.
+
+        The orchestrator captured RuntimeState (including context_manager) in
+        __aenter__; swapping self.session alone leaves it pointing at the old
+        conversation, so restored history never reaches the model and new
+        messages get written to the stale context. Rebuild both.
+        """
+        if self.session and self.session.client:
+            await self.session.client.close_client()
+            await self.session.mcp_manager.shutdown()
+        self.session = new_session
+        if self.orchestrator is not None:
+            runtime = RuntimeState(
+                config=new_session.config,
+                client=new_session.client,
+                context_manager=new_session.context_manager,
+                tool_registry=new_session.tool_registry,
+                approval_manager=new_session.approval_manager,
+                hook_system=new_session.hook_system,
+                trace_system=new_session.trace_system,
+                chat_compactor=new_session.chat_compactor,
+                project_graph_context=new_session.project_graph_context,
+            )
+            self.orchestrator = Orchestrator(runtime=runtime, planner=new_session.planner)
+
     async def __aenter__(self):
         await self.session.initialize()
         runtime = RuntimeState(
