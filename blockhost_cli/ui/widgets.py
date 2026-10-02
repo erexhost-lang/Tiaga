@@ -91,10 +91,10 @@ class ToolCallBlock(Static):
 
     DEFAULT_CSS = """
     ToolCallBlock {
-        margin: 1 0 0 0;
-        border: tall #2a4a3a;
-        background: #1a2820;
-        padding: 0 1;
+        margin: 0 0 0 1;
+        border-left: heavy #3a4a3a;
+        background: transparent;
+        padding: 0 0 0 1;
     }
     """
 
@@ -144,7 +144,7 @@ class ToolCallBlock(Static):
             "success": "#2a9a5a",
             "error":   "#9a3a3a",
         }[self._state]
-        self.styles.border = ("tall", colour)
+        self.styles.border_left = ("heavy", colour)
 
     def _header_text(self) -> Text:
         colour = TOOL_KIND_COLOR.get(self.tool_kind, "#a6e3a1")
@@ -228,20 +228,20 @@ class AssistantMessage(Static):
 
 class PlanPanel(Static):
     """
-    The blue "Plan" panel that shows the agent's todo list with
-    → active  ○ pending  ✓ done  markers.
+    Compact inline plan list (no border box): a small "Plan" header and one
+    line per step with → active  ○ pending  ✓ done  markers, like modern
+    coding CLIs. Items are (text, status) tuples; unknown statuses render
+    as pending.
     """
 
     DEFAULT_CSS = """
     PlanPanel {
-        border: tall #3a3a6a;
-        background: #1e1e35;
-        margin: 1 0;
-        padding: 0 1;
+        margin: 0 0 1 1;
+        padding: 0 0;
     }
     """
 
-    # Each item: (label, status)  status ∈ {"pending","active","done"}
+    # Each item: (text, status)  status ∈ {"pending","active","done"}
     items: reactive[list[tuple[str, str]]] = reactive(list, recompose=True)
 
     def __init__(self, items: list[tuple[str, str]], **kwargs: Any) -> None:
@@ -257,17 +257,18 @@ class PlanPanel(Static):
 
     def _render_plan(self) -> None:
         t = Text()
-        t.append("  Plan\n", style="#89b4fa bold")
-        icons = {"active": "➔ ", "pending": "○ ", "done": "✓ "}
+        t.append("Plan", style="#89b4fa bold")
+        icons = {"active": "→ ", "pending": "○ ", "done": "✓ "}
         styles = {
             "active":  "#89b4fa bold",
-            "pending": "#6c7086",
-            "done":    "#45475a",
+            "pending": "#a6adc8",
+            "done":    "#585b70",
         }
-        for label, status in self._items:
-            icon  = icons.get(status, "  ")
-            style = styles.get(status, "#cdd6f4")
-            t.append(f"  {icon}{label}\n", style=style)
+        for text, status in self._items:
+            t.append("\n")
+            icon = icons.get(status, icons["pending"])
+            style = styles.get(status, styles["pending"])
+            t.append(f"{icon}{text}", style=style)
         self.update(t)
 
 

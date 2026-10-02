@@ -321,12 +321,12 @@ class CLI:
                     steps = event.data.get("steps") or []
                     plan_items = [
                         (
-                            str(step.get("step", i + 1)),
                             f"{step.get('task', '')}"
                             + (f"  [{step.get('tool')}]" if step.get("tool") else ""),
+                            "pending",
                         )
-                        for i, step in enumerate(steps)
-                        if isinstance(step, dict)
+                        for step in steps
+                        if isinstance(step, dict) and step.get("task")
                     ]
                     if plan_items:
                         self.ui.post_plan(plan_items)
@@ -729,12 +729,12 @@ def resume_cmd(ctx: click.Context, session_id: str | None = None, cwd: Path | No
     asyncio.run(cli.run_interactive(resume_id=session_id, user_display=user_display))
 
 
-# ── Cloud & Ecosystem Commands (Blockhost, Trivia, Xania) ──────────────────────
+# ── Cloud & Ecosystem Commands ─────────────────────────────────────────────────
 
 @main.command("login")
-@click.option("--email", help="Trivia / Blockhost account email")
+@click.option("--email", help="Blockhost account email")
 @click.option("--password", hide_input=True, help="Account password")
-@click.option("--api", default=None, help=f"Trivia API URL (default: {DEFAULT_API_URL})")
+@click.option("--api", default=None, help=f"Blockhost Cloud API URL (default: {DEFAULT_API_URL})")
 def login_cmd(email: str | None, password: str | None, api: str | None):
     """Authenticate with your Blockhost account."""
     api_url = api or get_default_api_url()
@@ -780,7 +780,7 @@ def login_cmd(email: str | None, password: str | None, api: str | None):
 
 @main.command("logout")
 def logout_cmd():
-    """Sign out of your Trivia / Blockhost account."""
+    """Sign out of your Blockhost account."""
     console = Console()
     if clear_auth():
         console.print("[bold green]✔[/bold green] Successfully logged out. Credentials removed.")
@@ -820,7 +820,7 @@ def whoami_cmd():
 @click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.pass_context
 def link_cmd(ctx: click.Context, cwd: Path | None = None):
-    """Link current directory to a Trivia / Blockhost project."""
+    """Link current directory to a Blockhost Cloud project."""
     target_cwd = (cwd or (ctx.obj.get("cwd") if ctx.obj else None) or Path.cwd()).resolve()
     auth = ensure_authenticated()
     client = CloudClient(api_url=auth.api_url, token=auth.access_token)
@@ -841,7 +841,7 @@ def unlink_cmd(ctx: click.Context, cwd: Path | None = None):
 
 
 @main.command("projects")
-@click.option("--api", default=None, help="Trivia API URL")
+@click.option("--api", default=None, help="Blockhost Cloud API URL")
 def projects_cmd(api: str | None = None):
     """List all your projects on Blockhost Cloud."""
     console = Console()
@@ -876,9 +876,9 @@ def projects_cmd(api: str | None = None):
 @main.command("pull")
 @click.argument("project_id", required=False)
 @click.option("--dest", "-d", default=None, help="Destination directory (defaults to ./<project-name> or current directory if already inside project)")
-@click.option("--api", default=None, help="Trivia API URL")
+@click.option("--api", default=None, help="Blockhost Cloud API URL")
 def pull_cmd(project_id: str | None, dest: str | None, api: str | None):
-    """Pull project files from Trivia into local directory."""
+    """Pull project files from Blockhost Studio into the local directory."""
     console = Console()
     auth = ensure_authenticated(api_url=api)
     client = CloudClient(api_url=auth.api_url, token=auth.access_token)

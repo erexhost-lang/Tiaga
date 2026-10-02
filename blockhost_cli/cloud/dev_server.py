@@ -49,7 +49,7 @@ def run_dev(cwd: Path, requested_port: int | None = None, reload: bool = True) -
 
     if is_port_in_use(preferred_port):
         free_port = find_free_port(start_port=preferred_port + 1)
-        console.print(f"[yellow]⚠ Port {preferred_port} is currently in use (e.g. Trivia / Blockhost).[/yellow]")
+        console.print(f"[yellow]⚠ Port {preferred_port} is currently in use.[/yellow]")
         console.print(f"[bold cyan]⚡ Dynamically allocated free port: {free_port}[/bold cyan]")
         port = free_port
     else:

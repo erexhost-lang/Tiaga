@@ -57,7 +57,7 @@ def ensure_authenticated(api_url: str | None = None) -> AuthState:
             pass
 
     console.print("\n[bold cyan]▲ Blockhost CLI[/bold cyan] [dim]• Blockhost Cloud Platform[/dim]")
-    console.print("[yellow]! No active login found. Please sign in to your Trivia / Blockhost account:[/yellow]\n")
+    console.print("[yellow]! No active login found. Please sign in to your Blockhost account:[/yellow]\n")
 
     email = questionary.text(
         "Email:",

@@ -108,7 +108,7 @@ async def test_process_message_forwards_rich_fields(monkeypatch):
 
     assert result == "hello world"
     calls = cli.ui.calls
-    assert ("plan", [("1", "inspect files  [list_dir]")]) in calls
+    assert ("plan", [("inspect files  [list_dir]", "pending")]) in calls
     assert ("tool_start", "call-1", "write", "write_file", {"path": "a.py", "content": "x"}) in calls
     assert ("tool_end", "call-1", "write_file", True, None, None) in calls
     assert ("begin", None) in calls
