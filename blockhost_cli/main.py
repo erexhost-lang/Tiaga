@@ -238,11 +238,15 @@ class CLI:
                 self._ui_note(f"failed to save session: {exc}")
 
     def check_api(self) -> bool:
-        return not (
-            self.config.api_key_value == "set_api_key"
-            or self.config.base_url_value == "set_base_url"
-            or self.config.model.name == ""
-        )
+        """Ready to chat: a model plus an endpoint — cloud keys OR a local base_url.
+
+        Keyless local providers (Ollama, LM Studio, vLLM) set base_url without
+        an API key, so requiring api_key unconditionally blocked them.
+        """
+        has_model = bool(self.config.model.name)
+        key_set = self.config.api_key_value not in (None, "", "set_api_key")
+        url_set = bool(self.config.base_url_value) and self.config.base_url_value != "set_base_url"
+        return has_model and (key_set or url_set)
 
     # ── Run loops ──────────────────────────────────────────────────────────────
 
@@ -273,7 +277,7 @@ class CLI:
                         continue
 
                     if not self.check_api():
-                        self._ui_note("set /base_url, /api_key, and /model before chatting")
+                        self._ui_note("not ready: set /model, and /api_key (cloud) or /base_url (local) — or ctrl+m")
                         continue
 
                     Trace.trace_before_agent(user_message=user_input)
@@ -320,7 +324,7 @@ class CLI:
                 return "" if should_continue else None
 
             if not self.check_api():
-                click.echo("set /base_url, /api_key, and /model before chatting", err=True)
+                click.echo("not ready: set /model, and /api_key (cloud) or /base_url (local)", err=True)
                 return None
 
             Trace.trace_before_agent(user_message=message)

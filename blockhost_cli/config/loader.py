@@ -19,7 +19,20 @@ AGENT_MD_FILE = "AGENT.md"
 
 def get_config_dir()->Path:
 
-    return Path(user_config_dir("blockhost"))
+    new_dir = Path(user_config_dir("blockhost"))
+    # one-time carry-over of the pre-rebrand config.toml (auth.json is migrated
+    # separately in cloud/config.py); never overwrite an existing new config
+    for legacy_dir in (Path(user_config_dir("seems-tiaga")), Path(user_config_dir("tiaga"))):
+        legacy_cfg = legacy_dir / CONFIG_FILE_NAME
+        new_cfg = new_dir / CONFIG_FILE_NAME
+        if legacy_cfg.is_file() and not new_cfg.exists():
+            try:
+                new_dir.mkdir(parents=True, exist_ok=True)
+                new_cfg.write_text(legacy_cfg.read_text())
+            except OSError:
+                pass
+            break
+    return new_dir
 
 
 
