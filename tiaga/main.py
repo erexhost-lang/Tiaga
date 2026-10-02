@@ -660,6 +660,12 @@ def login_cmd(email: str | None, password: str | None, api: str | None):
         name = profile.get("name", email.split("@")[0])
         save_auth(token, email.strip(), name, api_url, refresh_token)
         console.print(f"[bold green]✔[/bold green] Logged in as [bold white]{name}[/bold white] [dim]<{email}>[/dim]")
+        try:
+            balance = client.get_balance().get("balance")
+            if balance is not None:
+                console.print(f"  [dim]Credits: {balance} (${balance / 100:.2f} of platform AI usage)[/dim]")
+        except CloudClientError:
+            pass
     else:
         ensure_authenticated(api_url=api_url)
 
@@ -692,6 +698,12 @@ def whoami_cmd():
         console.print(f"  [bold white]User:[/bold white]     {user_name} [dim]<{user_email}>[/dim]")
         console.print(f"  [bold white]API URL:[/bold white]  {auth.api_url}")
         console.print(f"  [bold white]Status:[/bold white]   [green]Connected[/green]")
+        try:
+            balance = client.get_balance().get("balance")
+            if balance is not None:
+                console.print(f"  [bold white]Credits:[/bold white]  {balance} [dim](${balance / 100:.2f} of platform AI usage)[/dim]")
+        except Exception:
+            pass
     except Exception as exc:
         console.print(f"[yellow]⚠ Authenticated token exists but failed to reach API ({auth.api_url}): {exc}[/yellow]")
 

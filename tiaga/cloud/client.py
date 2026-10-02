@@ -76,6 +76,22 @@ class CloudClient:
         except httpx.RequestError as exc:
             raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
 
+    def get_balance(self) -> dict[str, Any]:
+        """Fetch the platform credit balance (1 credit = $0.01 USD)."""
+        url = f"{self.api_url}/api/credits/balance"
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.get(url, headers=self._get_headers())
+                if resp.status_code == 200:
+                    return resp.json()
+                raise CloudClientError(
+                    f"Failed to fetch balance: {resp.text}",
+                    status_code=resp.status_code,
+                    response_text=resp.text,
+                )
+        except httpx.RequestError as exc:
+            raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
+
     def refresh(self, refresh_token: str) -> dict[str, Any]:
         """Exchange a refresh token for a new access token.
 
