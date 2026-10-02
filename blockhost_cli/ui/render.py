@@ -23,7 +23,7 @@ from blockhost_cli.context.text import truncate_text
 from blockhost_cli.tools_manager.base import ToolConfirmation
 from blockhost_cli.utils.path import display_path_relative_to_cwd
 
-from .app import BlockhostApp, detect_provider_label
+from .app import BlockhostApp, detect_provider_label, match_preset
 from .theme import RICH_THEME
 
 
@@ -376,7 +376,10 @@ class TUI:
     def _open_dialog(self, mode: str = "provider") -> None:
         app = self._ensure_app()
         current_model = self.config.model_name or ""
-        current_provider = detect_provider_label(self.config.api_key_value, self.config.base_url_value)
+        # pass the PRESET ID so the dialog can show only this provider's
+        # models; the status line separately uses the display label
+        matched = match_preset(self.config.base_url_value, self.config.api_key_value)
+        current_provider = matched["id"] if matched else ""
         has_key = bool((self.config.api_key_value or "").strip()) and self.config.api_key_value != "set_api_key"
         result = self._call(
             app.request_provider(

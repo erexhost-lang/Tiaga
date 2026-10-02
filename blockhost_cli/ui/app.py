@@ -673,10 +673,11 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
         "label": "Zhipu GLM  (open.bigmodel.cn)",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "models": [
-            ("glm-5", "latest flagship open weights"),
-            ("glm-4.5", "advanced reasoning / agentic"),
-            ("glm-4.5-air", "lighter reasoning tier"),
-            ("glm-4-flash", "near-zero cost, high volume"),
+            ("glm-5.3", "flagship: huge context, coding, long agent runs"),
+            ("glm-5.3-flash", "ultra-affordable multimodal, high frequency"),
+            ("glm-5.1", "dependable logical structure"),
+            ("glm-4.7", "stable enterprise tier"),
+            ("glm-4-flash", "free / near-zero cost tier"),
         ],
         "needs_key": True,
         "key_hint": "API key from open.bigmodel.cn",
@@ -687,11 +688,11 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
         "label": "OpenAI",
         "base_url": "https://api.openai.com/v1",
         "models": [
-            ("gpt-6-astra", "latest flagship reasoning"),
-            ("gpt-6.1-sol", "balanced, faster execution"),
-            ("gpt-6-luna", "budget / high volume"),
-            ("gpt-4o", "proven multimodal workhorse"),
-            ("gpt-4o-mini", "cheap lightweight automation"),
+            ("gpt-6-astra", "flagship: complex reasoning, multi-file codebases"),
+            ("gpt-6.1-sol", "fast flagship, balanced runtime cost"),
+            ("gpt-6-luna", "high-volume fast text processing"),
+            ("o3-pro", "deep-thinking, step-by-step reasoning"),
+            ("gpt-5.5", "stable multipurpose, JSON + vision"),
         ],
         "needs_key": True,
         "key_hint": "sk-… key from platform.openai.com",
@@ -702,9 +703,11 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
         "label": "Anthropic",
         "base_url": "https://api.anthropic.com/v1",
         "models": [
-            ("claude-5-opus", "frontier powerhouse"),
-            ("claude-5.5-sonnet", "fast flagship"),
-            ("claude-4.5-haiku", "speed tier"),
+            ("claude-5.5-opus", "frontier: research, long-horizon planning"),
+            ("claude-5.5-sonnet", "production workhorse for programming"),
+            ("claude-5.1-fable", "research: dense context tracking"),
+            ("claude-5.1-mythos", "creative + dense technical prose"),
+            ("claude-4.5-haiku", "low-latency speed tier"),
         ],
         "needs_key": True,
         "key_hint": "sk-ant-… key from console.anthropic.com",
@@ -715,9 +718,11 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
         "label": "Groq  (fast open models)",
         "base_url": "https://api.groq.com/openai/v1",
         "models": [
-            ("llama-3.3-70b-versatile", "flagship open model"),
-            ("deepseek-r1-distill-llama-70b", "deep reasoning, fast"),
-            ("llama-3.1-8b-instant", "ultra-low latency"),
+            ("openai/gpt-oss-120b", "~500 tok/s flagship open weights"),
+            ("llama-3.3-70b-versatile", "reliable tool-calling workhorse"),
+            ("deepseek-r1-distill-llama-70b", "instant deep reasoning"),
+            ("openai/gpt-oss-20b", "fast open system"),
+            ("llama-3.1-8b-instant", "sub-second lightweight responses"),
         ],
         "needs_key": True,
         "key_hint": "gsk_… key from console.groq.com",
@@ -728,9 +733,11 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
         "label": "Ollama  (local, no key)",
         "base_url": "http://localhost:11434/v1",
         "models": [
-            ("deepseek-r1", "local reasoning, 7b/14b/32b"),
-            ("qwen2.5-coder", "best local coding, 7b/32b"),
-            ("llama3.2", "tiny, 1b/3b laptops"),
+            ("deepseek-r1", "offline reasoning, 7b/14b/32b"),
+            ("qwen2.5-coder", "offline coding, 7b/32b"),
+            ("llama3.2", "light footprint, 1b/3b"),
+            ("phi-4", "compact math reasoning, low VRAM"),
+            ("mistral-large-2026", "enterprise local, multilingual"),
         ],
         "needs_key": False,
         "key_hint": "",
@@ -774,6 +781,27 @@ CUSTOM_BASE_URL_HINTS = [
 ]
 
 
+def match_preset(base_url: str | None, api_key: str | None) -> dict[str, Any] | None:
+    """Find the provider preset matching the current config, if any.
+
+    Matches on normalized base_url first (so localhost endpoints resolve to
+    ollama/lmstudio/vllm), then on the API-key prefix.
+    """
+    url = (base_url or "").strip().rstrip("/").lower()
+    key = (api_key or "").strip()
+    if url:
+        for preset in PROVIDER_PRESETS:
+            preset_url = (preset.get("base_url") or "").strip().rstrip("/").lower()
+            if preset_url and preset_url == url:
+                return preset
+    if key:
+        for preset in PROVIDER_PRESETS:
+            prefix = preset.get("key_prefix") or ""
+            if prefix and key.startswith(prefix):
+                return preset
+    return None
+
+
 def detect_provider_label(api_key: str | None, base_url: str | None) -> str:
     """Human label for the status line, mirroring get_chat_model's routing."""
     key = (api_key or "").strip()
@@ -788,8 +816,14 @@ def detect_provider_label(api_key: str | None, base_url: str | None) -> str:
         return "anthropic"
     if "api.groq.com" in url:
         return "groq"
+    if ":11434" in url:
+        return "ollama"
+    if ":1234" in url:
+        return "lmstudio"
+    if ":8000" in url:
+        return "vllm"
     if "localhost" in url or "127.0.0.1" in url:
-        return "local"
+        return "custom"
     if key.startswith("sk-ant-"):
         return "anthropic"
     if key.startswith("gsk_"):
@@ -965,31 +999,53 @@ class ProviderDialog(Screen):
         listing.highlighted = 0
 
     def _show_models_for_current(self) -> None:
-        """Model picker for the CURRENTLY configured provider (model mode)."""
+        """Model picker for the CURRENTLY configured provider (model mode).
+
+        Shows ONLY the current provider's models — for Ollama, the models
+        actually installed locally (queried live). Never a merged all-provider
+        list; an unrecognized endpoint gets a custom entry + escape hatch.
+        """
         self._set_title("Switch model")
         preset = next((p for p in PROVIDER_PRESETS if p["id"] == self._current_provider), None)
         if preset is None:
-            # Nothing (or an unrecognized endpoint) configured — offer common models.
-            merged: dict[str, str] = {}
-            for p in PROVIDER_PRESETS:
-                for name, hint in self._preset_models(p):
-                    merged.setdefault(name, hint)
             listing = self.query_one("#provider-list", OptionList)
             listing.clear_options()
-            for name, hint in merged.items():
-                listing.add_option(Option(
-                    Text.assemble((name, "bold #cdd6f4"), (f"  — {hint}", "#6c7086")), id=name
-                ))
             listing.add_option(Option(Text("✎  Type a custom model…", style="#89b4fa"), id="__custom__"))
             listing.add_option(Option(Text("↔  Connect a different provider…", style="#89b4fa"), id="__provider__"))
             listing.display = True
             listing.highlighted = 0
             self._step = "model"
             self._selected = None
-            self._set_hint("enter switch · esc close")
+            self._set_hint("unrecognized endpoint · enter pick · esc close")
             self.query_one("#provider-search", Input).styles.display = "none"
             return
         self._show_models(preset)
+        if preset["id"] == "ollama":
+            self.run_worker(self._refresh_ollama_models(), name="ollama-models", exclusive=False)
+
+    async def _refresh_ollama_models(self) -> None:
+        """Replace the Ollama preset list with the models actually installed."""
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get("http://localhost:11434/api/tags")
+            if resp.status_code != 200:
+                return
+            names = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
+        except Exception:
+            return
+        if not names:
+            return
+        # only apply if the user is still looking at the ollama model list
+        if self._step != "model" or (self._selected or {}).get("id") != "ollama":
+            return
+        listing = self.query_one("#provider-list", OptionList)
+        listing.clear_options()
+        for name in names:
+            listing.add_option(Option(Text(name, style="bold #cdd6f4"), id=name))
+        listing.add_option(Option(Text("✎  Type a custom model…", style="#89b4fa"), id="__custom__"))
+        listing.highlighted = 0
 
     def _show_text_step(self, kind: str) -> None:
         self._step = kind
