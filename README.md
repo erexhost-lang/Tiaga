@@ -7,24 +7,25 @@
 
 ## 🌟 Overview
 
-**Tiaga** is a developer-first terminal CLI and AI pair programmer. Designed with modern UX principles (collapsing inline spinners, scrollback-friendly terminal UI, fuzzy session restoration), Tiaga bridges the gap between AI code synthesis and cloud deployments:
+**Tiaga** is a developer-first terminal CLI and AI pair programmer. It ships with a full-screen [Textual](https://textual.textualize.io/) interface — streamed assistant output, inline tool-call blocks, and diff-before-approval file edits — with a plain output mode (`--tui minimal`) for piped/CI use. Tiaga bridges the gap between AI code synthesis and cloud deployments:
 
-- 🤖 **Interactive AI Assistant**: Powered by local or cloud LLMs (Gemma, Claude, GPT, Ollama) with tool execution (file editing, terminal commands, web search, sandboxing).
-- 🔐 **Unified Authentication**: Single Sign-On (SSO) with **Trivia** and **Blockhost Cloud** with built-in 6-digit email OTP verification.
+- 🤖 **Interactive AI Assistant**: Powered by local or cloud LLMs (GLM, Claude, GPT, Groq, Ollama) with tool execution (file editing, terminal commands, web search, MCP).
+- 🔐 **Unified Authentication**: One **Blockhost** account works across Trivia, Blockhost, and Tiaga, with built-in 6-digit email OTP verification. `tiaga whoami` shows your account and remaining platform credits.
 - ⚡ **Zero-Config Dev Server**: `tiaga dev` runs with automatic reload, file watching, and intelligent port collision detection.
 - 🚀 **Instant Cloud Deployments**: `tiaga deploy` packages your project and deploys to Blockhost PaaS with auto-provisioned Let's Encrypt SSL via Caddy.
-- 📜 **Contextual Persistence**: Project-scoped conversation history in SQLite with fuzzy session resumption (`tiaga resume`).
+- 📜 **Contextual Persistence**: Project-scoped conversation history in SQLite with session resumption (`tiaga resume`).
 
 ---
 
 ## 📦 Installation
 
 ```bash
-# Clone the repository
+# From PyPI (recommended, once published)
+pipx install tiaga
+
+# Or from source
 git clone https://github.com/seems/Tiaga.git
 cd Tiaga
-
-# Install editable via uv or pip
 uv pip install -e .
 ```
 
@@ -157,12 +158,15 @@ Tiaga operates as the terminal client within a unified 3-tier ecosystem:
 Tiaga stores state in standard user configuration directories:
 - **Credentials**: `~/.config/seems-tiaga/auth.json`
 - **Session History**: `~/.config/seems-tiaga/sessions.db` (SQLite)
-- **Local Project Link**: `.tiaga/project.json` (inside linked project roots)
+- **Local Project Link**: `.blockhost/project.json` (inside linked project roots; legacy `.tiaga/` is still read)
 
 ### Environment Variables
-- `TRIVIA_API_URL` — Trivia API server (default: `https://trivia.ryzn.pro`).
-- `BLOCKHOST_API_URL` — Blockhost control plane (default: `https://trivia.ryzn.pro`).
+- `TRIVIA_API_URL` / `BLOCKHOST_API_URL` — Blockhost control plane (default: `https://trivia.ryzn.pro`).
 - `OPENAI_API_KEY` / `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` — API keys for local inference fallback.
+
+### Interface Modes
+- `auto` (default) — full-screen Textual TUI when attached to a terminal, plain output otherwise.
+- `--tui textual` — force the TUI; `--tui minimal` — force plain, scrollback-friendly output (CI/pipes).
 
 ---
 
