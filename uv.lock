@@ -104,6 +104,92 @@ wheels = [
 ]
 
 [[package]]
+name = "blockhost-cli"
+version = "1.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "click" },
+    { name = "ddgs" },
+    { name = "deep-translator" },
+    { name = "fastmcp" },
+    { name = "httpx" },
+    { name = "openai" },
+    { name = "platformdirs" },
+    { name = "pydantic" },
+    { name = "python-dotenv" },
+    { name = "questionary" },
+    { name = "rich" },
+    { name = "textual" },
+    { name = "tiktoken" },
+    { name = "tomli" },
+    { name = "youtube-transcript-api" },
+]
+
+[package.optional-dependencies]
+all-providers = [
+    { name = "anthropic" },
+    { name = "google-generativeai" },
+]
+anthropic = [
+    { name = "anthropic" },
+]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+gemini = [
+    { name = "google-generativeai" },
+]
+multi-lang = [
+    { name = "tree-sitter" },
+    { name = "tree-sitter-cpp" },
+    { name = "tree-sitter-go" },
+    { name = "tree-sitter-java" },
+    { name = "tree-sitter-javascript" },
+    { name = "tree-sitter-python" },
+    { name = "tree-sitter-rust" },
+]
+publish = [
+    { name = "build" },
+    { name = "twine" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anthropic", marker = "extra == 'all-providers'", specifier = ">=0.30.0" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.30.0" },
+    { name = "build", marker = "extra == 'publish'", specifier = ">=1.2.0" },
+    { name = "click", specifier = ">=8.3.2" },
+    { name = "ddgs", specifier = ">=9.13.0" },
+    { name = "deep-translator", specifier = ">=1.11.4" },
+    { name = "fastmcp", specifier = ">=3.2.3" },
+    { name = "google-generativeai", marker = "extra == 'all-providers'", specifier = ">=0.8.0" },
+    { name = "google-generativeai", marker = "extra == 'gemini'", specifier = ">=0.8.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "openai", specifier = ">=1.0.0" },
+    { name = "platformdirs", specifier = ">=4.3.8" },
+    { name = "pydantic", specifier = ">=2.12.5" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
+    { name = "python-dotenv", specifier = ">=1.1.1" },
+    { name = "questionary", specifier = ">=2.1.0" },
+    { name = "rich", specifier = ">=14.1.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12.0" },
+    { name = "textual", specifier = ">=0.75.0" },
+    { name = "tiktoken", specifier = ">=0.12.0" },
+    { name = "tomli", specifier = ">=2.4.1" },
+    { name = "tree-sitter", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
+    { name = "tree-sitter-cpp", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
+    { name = "tree-sitter-go", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
+    { name = "tree-sitter-java", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
+    { name = "tree-sitter-javascript", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
+    { name = "tree-sitter-python", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
+    { name = "tree-sitter-rust", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
+    { name = "twine", marker = "extra == 'publish'", specifier = ">=7.0.0" },
+    { name = "youtube-transcript-api", specifier = ">=1.2.4" },
+]
+provides-extras = ["dev", "publish", "anthropic", "gemini", "all-providers", "multi-lang"]
+
+[[package]]
 name = "build"
 version = "1.6.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2012,92 +2098,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/00/21/39a76b01bd5eea82a
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fb/be/35261223d9416a0751cdff1c7b4a6f881387218a12d439fe22fefebc8c04/textual-8.2.8-py3-none-any.whl", hash = "sha256:267375fd402dc8d981457212efa71f0e3365fd17bba144ba9bb3ed7563cb374a", size = 731418, upload-time = "2026-06-30T06:51:26.364Z" },
 ]
-
-[[package]]
-name = "tiaga"
-version = "1.0.5"
-source = { editable = "." }
-dependencies = [
-    { name = "click" },
-    { name = "ddgs" },
-    { name = "deep-translator" },
-    { name = "fastmcp" },
-    { name = "httpx" },
-    { name = "openai" },
-    { name = "platformdirs" },
-    { name = "pydantic" },
-    { name = "python-dotenv" },
-    { name = "questionary" },
-    { name = "rich" },
-    { name = "textual" },
-    { name = "tiktoken" },
-    { name = "tomli" },
-    { name = "youtube-transcript-api" },
-]
-
-[package.optional-dependencies]
-all-providers = [
-    { name = "anthropic" },
-    { name = "google-generativeai" },
-]
-anthropic = [
-    { name = "anthropic" },
-]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-]
-gemini = [
-    { name = "google-generativeai" },
-]
-multi-lang = [
-    { name = "tree-sitter" },
-    { name = "tree-sitter-cpp" },
-    { name = "tree-sitter-go" },
-    { name = "tree-sitter-java" },
-    { name = "tree-sitter-javascript" },
-    { name = "tree-sitter-python" },
-    { name = "tree-sitter-rust" },
-]
-publish = [
-    { name = "build" },
-    { name = "twine" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anthropic", marker = "extra == 'all-providers'", specifier = ">=0.30.0" },
-    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.30.0" },
-    { name = "build", marker = "extra == 'publish'", specifier = ">=1.2.0" },
-    { name = "click", specifier = ">=8.3.2" },
-    { name = "ddgs", specifier = ">=9.13.0" },
-    { name = "deep-translator", specifier = ">=1.11.4" },
-    { name = "fastmcp", specifier = ">=3.2.3" },
-    { name = "google-generativeai", marker = "extra == 'all-providers'", specifier = ">=0.8.0" },
-    { name = "google-generativeai", marker = "extra == 'gemini'", specifier = ">=0.8.0" },
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "openai", specifier = ">=1.0.0" },
-    { name = "platformdirs", specifier = ">=4.3.8" },
-    { name = "pydantic", specifier = ">=2.12.5" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
-    { name = "python-dotenv", specifier = ">=1.1.1" },
-    { name = "questionary", specifier = ">=2.1.0" },
-    { name = "rich", specifier = ">=14.1.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12.0" },
-    { name = "textual", specifier = ">=0.75.0" },
-    { name = "tiktoken", specifier = ">=0.12.0" },
-    { name = "tomli", specifier = ">=2.4.1" },
-    { name = "tree-sitter", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
-    { name = "tree-sitter-cpp", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
-    { name = "tree-sitter-go", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
-    { name = "tree-sitter-java", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
-    { name = "tree-sitter-javascript", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
-    { name = "tree-sitter-python", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
-    { name = "tree-sitter-rust", marker = "extra == 'multi-lang'", specifier = ">=0.21.0" },
-    { name = "twine", marker = "extra == 'publish'", specifier = ">=7.0.0" },
-    { name = "youtube-transcript-api", specifier = ">=1.2.4" },
-]
-provides-extras = ["dev", "publish", "anthropic", "gemini", "all-providers", "multi-lang"]
 
 [[package]]
 name = "tiktoken"

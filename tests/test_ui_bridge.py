@@ -9,8 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tiaga.agent.events import AgentEvent, AgentEventType  # noqa: E402
-from tiaga.main import CLI, _MinimalUICompat, _tool_kind_for  # noqa: E402
+from blockhost_cli.agent.events import AgentEvent, AgentEventType  # noqa: E402
+from blockhost_cli.main import CLI, _MinimalUICompat, _tool_kind_for  # noqa: E402
 
 
 class RecordingUI:

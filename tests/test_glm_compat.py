@@ -17,21 +17,21 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tiaga.client.glm_compat import (
+from blockhost_cli.client.glm_compat import (
     XMLStreamMask,
     clean_markdown_json,
     extract_tool_calls_from_text,
     strip_leaked_blocks,
 )
-from tiaga.client.providers.openai_provider import OpenAIProvider
-from tiaga.client.response import (
+from blockhost_cli.client.providers.openai_provider import OpenAIProvider
+from blockhost_cli.client.response import (
     StreamEvent,
     StreamEventType,
     TextDelta,
     ToolCall,
     parse_tool_call_arguments,
 )
-from tiaga.core.planner import Planner
+from blockhost_cli.core.planner import Planner
 
 
 # --- glm_compat ---------------------------------------------------------------

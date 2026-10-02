@@ -15,10 +15,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tiaga.config.config import Config
-from tiaga.client.llm_client import LLM_client
-from tiaga.client.response import StreamEventType
-from tiaga.core.planner import Planner
+from blockhost_cli.config.config import Config
+from blockhost_cli.client.llm_client import LLM_client
+from blockhost_cli.client.response import StreamEventType
+from blockhost_cli.core.planner import Planner
 
 API_KEY = os.environ["TIAGA_API_KEY"]
 results: list[tuple[str, str, str]] = []
