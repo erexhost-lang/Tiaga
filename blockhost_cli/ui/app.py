@@ -594,6 +594,14 @@ class BlockhostApp(App):
         """Update the status row (must run on the app thread)."""
         self._chat_screen.set_model_info(model, provider)
 
+    async def request_session_picker(self, rows: list, current_id: str = ""):
+        """Push the session picker and await the chosen session_id (or None)."""
+        future: asyncio.Future = asyncio.get_event_loop().create_future()
+        picker = SessionPickerScreen(rows=rows, current_id=current_id)
+        picker._result_future = future
+        self.push_screen(picker)
+        return await future
+
     async def request_provider(
         self,
         current_model: str = "",
@@ -1180,6 +1188,91 @@ class ProviderDialog(Screen):
             if self._selected is not None and self._mode == "provider":
                 self._show_providers()
                 return
+        if self._result_future and not self._result_future.done():
+            self._result_future.set_result(None)
+        self.app.pop_screen()
+
+
+class SessionPickerScreen(Screen):
+    """In-TUI session picker: titles with metadata, Enter to resume."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+    ]
+
+    DEFAULT_CSS = """
+    SessionPickerScreen {
+        align: center middle;
+        background: #1a1e2e 60%;
+    }
+    #session-box {
+        width: 78;
+        max-height: 24;
+        background: #1e2030;
+        border: round #3a3e4e;
+        padding: 1 2;
+    }
+    #session-title {
+        height: 1;
+        color: #cdd6f4;
+        text-style: bold;
+    }
+    #session-esc {
+        color: #585b70;
+    }
+    #session-list {
+        height: auto;
+        max-height: 14;
+        background: transparent;
+        scrollbar-size: 1 1;
+    }
+    #session-hint {
+        height: 1;
+        color: #6c7086;
+        margin-top: 1;
+    }
+    """
+
+    def __init__(self, rows: list[dict[str, Any]], current_id: str = "", **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._rows = rows
+        self._current_id = current_id
+        self._result_future: asyncio.Future | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="session-box"):
+            yield Horizontal(
+                Static("Resume a session", id="session-title"),
+                Static("esc cancel", id="session-esc"),
+                id="session-head",
+            )
+            yield OptionList(id="session-list")
+            yield Static("↑/↓ move · enter resume · esc cancel", id="session-hint", markup=False)
+
+    def on_mount(self) -> None:
+        listing = self.query_one("#session-list", OptionList)
+        listing.clear_options()
+        for row in self._rows:
+            title = (row.get("title") or "").strip() or "(untitled)"
+            updated = (row.get("updated_at") or "")[:16].replace("T", " ")
+            line = Text.assemble(
+                (title, "bold #cdd6f4"),
+                (f"  —  {updated}  ·  {row.get('turn_count', 0)} turns", "#6c7086"),
+            )
+            if self._current_id and row.get("session_id") == self._current_id:
+                line.append("  ← current", style="#89b4fa bold")
+            listing.add_option(Option(line, id=row["session_id"]))
+        if listing.option_count:
+            listing.highlighted = len(self._rows) - 1  # latest preselected
+
+    def on_option_list_option_selected(self, event: Any) -> None:
+        opt_id = getattr(event.option, "id", None)
+        if opt_id and self._result_future and not self._result_future.done():
+            self._result_future.set_result(opt_id)
+        self.app.pop_screen()
+        event.stop()
+
+    def action_cancel(self) -> None:
         if self._result_future and not self._result_future.done():
             self._result_future.set_result(None)
         self.app.pop_screen()

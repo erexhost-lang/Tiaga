@@ -100,6 +100,19 @@ def _format_session_rows(sessions: list[dict], current_id: str | None = None) ->
     return out
 
 
+def _resolve_session_id(pm: Any, target_id: str) -> str | None:
+    """Accept full session ids or the short prefixes shown by /sessions."""
+    if not target_id:
+        return None
+    try:
+        if pm.load_session(target_id):
+            return target_id
+    except Exception:
+        pass
+    matches = [s["session_id"] for s in pm.list_sessions() if s["session_id"].startswith(target_id)]
+    return matches[0] if len(matches) == 1 else None
+
+
 class _MinimalUICompat:
     """Adapts ModernUI to the rich UI interface used by the event loop.
 
@@ -517,22 +530,37 @@ class CLI:
                 )
                 rows = _format_session_rows(sessions, current_id)
                 if linked_proj_id:
-                    self._ui_note("saved sessions for this project (latest at bottom)")
+                    self._ui_note("saved sessions for this project (latest at bottom) · /resume to pick")
                 else:
-                    self._ui_note("saved sessions (latest at bottom)")
+                    self._ui_note("saved sessions (latest at bottom) · /resume to pick")
                 for row in rows:
                     self._ui_note(row)
 
         elif cmd == "/resume":
             target_id = args
+            pm = PersistenceManager()
             if not target_id:
-                linked_id = getattr(self.agent.session, "project_id", None) if self.agent and self.agent.session else None
-                selected = prompt_resume_session(project_id=linked_id)
+                if self._tui_mode and hasattr(self.ui, "open_session_picker"):
+                    linked_id = getattr(self.agent.session, "project_id", None) if self.agent and self.agent.session else None
+                    sessions = pm.list_sessions(project_id=linked_id) or pm.list_sessions()
+                    if not sessions:
+                        self._ui_note("no saved sessions to resume")
+                        return True
+                    current_id = self.agent.session.session_id if self.agent and self.agent.session else ""
+                    selected = self.ui.open_session_picker(sessions, current_id)
+                else:
+                    linked_id = getattr(self.agent.session, "project_id", None) if self.agent and self.agent.session else None
+                    selected = prompt_resume_session(project_id=linked_id)
                 if not selected:
                     return True
                 target_id = selected
+            else:
+                resolved = _resolve_session_id(pm, target_id)
+                if resolved is None:
+                    self._ui_note(f"no session matches: {target_id}")
+                    return True
+                target_id = resolved
 
-            pm = PersistenceManager()
             snapshot = pm.load_session(target_id)
             if not snapshot:
                 self._ui_note(f"session not found: {target_id}")

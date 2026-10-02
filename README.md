@@ -172,6 +172,7 @@ Blockhost CLI stores state in standard user configuration directories:
 - `/model` opens the **model switcher** for your current provider — presets with descriptions, or type your own.
 - `ctrl+m` (or `/provider`) opens **Connect a provider** — search NVIDIA NIM / Zhipu GLM / OpenAI / Anthropic / Groq / Ollama / LM Studio / vLLM / custom. Base URLs are set automatically from the preset (editable for custom endpoints), and the API key is only asked when you don't already have a compatible one. Paste with `ctrl+v`.
 - The **status line** under the prompt shows the active model and provider at all times.
+- `/sessions` lists saved sessions by title (latest at the bottom, current one marked); bare `/resume` opens an **in-TUI session picker** (↑/↓ + Enter), and `/resume <short-id>` accepts the short ids shown in the list.
 - `ctrl+v` pastes from the system clipboard; `ctrl+c` copies the last response — press it **twice** to quit (`ctrl+q` also quits).
 
 ---

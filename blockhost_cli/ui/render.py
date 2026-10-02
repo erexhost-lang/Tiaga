@@ -365,6 +365,11 @@ class TUI:
         if self._app_loop and not self._app_loop.is_closed():
             self._post(self._ensure_app().chat_set_model_info, model, provider)
 
+    def open_session_picker(self, sessions: list, current_id: str = "") -> str | None:
+        """Open the in-TUI session picker; blocks until closed (main thread)."""
+        app = self._ensure_app()
+        return self._call(app.request_session_picker(sessions, current_id), timeout=None)
+
     def open_provider_dialog(self) -> None:
         """Open the 'Connect a provider' flow; blocks until closed (main thread)."""
         self._open_dialog(mode="provider")
