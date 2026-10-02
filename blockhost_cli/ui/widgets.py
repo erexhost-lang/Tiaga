@@ -23,9 +23,11 @@ from rich.markup import escape
 from rich.syntax import Syntax
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal
 from textual.reactive import reactive
 from textual.widget import Widget
-from textual.widgets import Input, Static
+from textual.widgets import Input, OptionList, Static
 
 from .theme import TOOL_KIND_COLOR
 
@@ -283,10 +285,15 @@ class InputBar(Widget):
 
     DEFAULT_CSS = """
     InputBar {
-        height: 3;
+        height: auto;
+        min-height: 4;
         border: tall #2a2e3e;
         background: #1e2030;
         padding: 0 1;
+        layout: vertical;
+    }
+    #input-row {
+        height: 1;
         layout: horizontal;
         align: left middle;
     }
@@ -309,17 +316,19 @@ class InputBar(Widget):
     """
 
     def compose(self) -> ComposeResult:
-        yield Static("❯", id="input-cursor")
-        yield Input(
-            placeholder="What would you like to do?",
-            id="chat-input",
-        )
-        yield Static("[bold #f38ba8]![/] shell", id="hint-shell", markup=True)
-        yield Static("[bold #cba6f7]/[/] commands", id="hint-cmds", markup=True)
-        yield Static("[bold #89b4fa]@[/] files", id="hint-files", markup=True)
+        with Horizontal(id="input-row"):
+            yield Static("❯", id="input-cursor")
+            yield ChatInput(
+                placeholder='Ask anything…  "Fix broken tests"',
+                id="chat-input",
+            )
+            yield Static("[bold #f38ba8]![/] shell", id="hint-shell", markup=True)
+            yield Static("[bold #cba6f7]/[/] commands", id="hint-cmds", markup=True)
+            yield Static("[bold #89b4fa]@[/] files", id="hint-files", markup=True)
+        yield StatusRow(id="status-row")
 
     def get_input_widget(self) -> Input:
-        return self.query_one("#chat-input", Input)
+        return self.query_one("#chat-input", ChatInput)
 
     def on_mount(self) -> None:
         self._apply_responsive_hints(self.size.width)
@@ -368,15 +377,15 @@ class FooterBar(Static):
     """
 
     _BINDINGS: list[tuple[str, str]] = [
-        ("^f", "Focus"),
+        ("/", "commands"),
+        ("^m", "model"),
+        ("^v", "paste"),
+        ("^c", "copy"),
         ("⏎", "Send"),
         ("esc", "Dismiss"),
-        ("alt+↑ alt+↓", "Cursor"),
-        ("^o", "Modes"),
         ("^b", "Sidebar"),
         ("f1", "Help"),
         ("f2", "Settings"),
-        ("^p", "palette"),
     ]
 
     def on_mount(self) -> None:
@@ -513,3 +522,244 @@ class DiffView(Static):
             word_wrap=False,
         )
         self.update(Group(header, syntax))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Clipboard helpers (ctrl+v / ctrl+c without terminal-specific tricks)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def clipboard_copy(text: str) -> bool:
+    """Copy to the system clipboard; returns True on success."""
+    import shutil
+    import subprocess
+
+    candidates = [
+        (["wl-copy"], text.encode()),
+        (["xclip", "-selection", "clipboard"], text.encode()),
+        (["xsel", "--clipboard", "--input"], text.encode()),
+        (["pbcopy"], text.encode()),
+    ]
+    for cmd, data in candidates:
+        if shutil.which(cmd[0]):
+            try:
+                proc = subprocess.run(cmd, input=data, capture_output=True, timeout=2)
+                if proc.returncode == 0:
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+def clipboard_paste() -> str | None:
+    """Read from the system clipboard; None when unavailable."""
+    import shutil
+    import subprocess
+
+    candidates = [
+        ["wl-paste", "--no-newline"],
+        ["xclip", "-selection", "clipboard", "-o"],
+        ["xsel", "--clipboard", "--output"],
+        ["pbpaste"],
+    ]
+    for cmd in candidates:
+        if shutil.which(cmd[0]):
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=2)
+                if proc.returncode == 0:
+                    return proc.stdout.decode("utf-8", errors="replace")
+            except Exception:
+                continue
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Slash-command registry (mirrors CLI.handle_command)
+# ─────────────────────────────────────────────────────────────────────────────
+
+SLASH_COMMANDS: list[tuple[str, str]] = [
+    ("/model", "Model / provider selector dialog"),
+    ("/help", "Show available commands"),
+    ("/approval", "Change approval mode (on_request / always / never)"),
+    ("/config", "Show current configuration"),
+    ("/stats", "Session statistics"),
+    ("/tools", "List available tools"),
+    ("/mcp", "MCP server status"),
+    ("/save", "Save current session"),
+    ("/sessions", "List saved sessions"),
+    ("/resume", "Resume a saved session"),
+    ("/checkpoint", "Create a checkpoint"),
+    ("/checkpoints", "List available checkpoints"),
+    ("/restore", "Restore a checkpoint"),
+    ("/title", "Set session title"),
+    ("/clear", "Clear conversation history"),
+    ("/api_key", "Set provider API key"),
+    ("/base_url", "Set custom OpenAI-compatible endpoint"),
+    ("/exit", "Exit the app"),
+]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ChatInput — Input with palette navigation + ctrl+v paste
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ChatInput(Input):
+    """Input that cooperates with the CommandPalettePopup and pastes with ctrl+v."""
+
+    BINDINGS = [
+        Binding("ctrl+v", "paste_clipboard", "Paste", show=False),
+    ]
+
+    def on_key(self, event: Any) -> None:
+        try:
+            palette = self.app.screen.query_one("#command-palette", CommandPalettePopup)
+        except Exception:
+            return
+        if not palette.display:
+            return
+        if event.key == "down":
+            palette.action_cursor_down()
+            event.prevent_default()
+            event.stop()
+        elif event.key == "up":
+            palette.action_cursor_up()
+            event.prevent_default()
+            event.stop()
+        elif event.key in ("enter", "tab"):
+            selected = palette.current_command()
+            if selected is not None:
+                palette.hide()
+                stripped = self.value.strip()
+                if stripped == selected or stripped.startswith(selected + " "):
+                    # Command already complete — Enter runs it.
+                    event.stop()
+                    self.run_worker(self.action_submit(), name="chat-submit", exclusive=False)
+                    return
+                self.value = selected + " "
+                self.cursor_position = len(self.value)
+            event.prevent_default()
+            event.stop()
+        elif event.key == "escape":
+            palette.hide()
+            event.prevent_default()
+            event.stop()
+
+    def action_paste_clipboard(self) -> None:
+        text = clipboard_paste()
+        if text:
+            self.insert_text_at_cursor(text.replace("\r\n", "\n"))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CommandPalettePopup — OpenCode-style "/" command list above the input
+# ─────────────────────────────────────────────────────────────────────────────
+
+class CommandPalettePopup(OptionList):
+    """Floating command list shown when the input starts with '/'."""
+
+    DEFAULT_CSS = """
+    CommandPalettePopup {
+        layer: overlay;
+        dock: bottom;
+        offset-y: -6;
+        margin: 0 1 0 1;
+        height: auto;
+        max-height: 12;
+        display: none;
+        background: #1e2030;
+        border: round #3a3e4e;
+        scrollbar-size: 1 1;
+    }
+    CommandPalettePopup > .command--name {
+        color: #cdd6f4;
+    }
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._all = list(SLASH_COMMANDS)
+
+    def on_option_list_option_selected(self, event: Any) -> None:
+        opt = event.option
+        name = str(opt.prompt).split("  ", 1)[0].strip() if hasattr(opt, "prompt") else ""
+        self.hide()
+        try:
+            chat = self.app.screen.query_one("#chat-input", ChatInput)
+            chat.value = name + " "
+            chat.cursor_position = len(chat.value)
+            chat.focus()
+        except Exception:
+            pass
+        event.stop()
+
+    def sync_with_input(self, value: str) -> None:
+        """Show/filter the palette for the current input value."""
+        if not value.startswith("/"):
+            self.hide()
+            return
+        query = value[1:].split(" ", 1)[0].lower()
+        matches = [
+            (name, desc)
+            for name, desc in self._all
+            if query in name[1:].lower()
+        ]
+        if not matches:
+            self.hide()
+            return
+        self.clear_options()
+        for name, desc in matches:
+            self.add_option(Text.assemble((name, "bold #cdd6f4"), ("  " + desc, "#6c7086")))
+        self.display = True
+        if self.highlighted is None:
+            self.highlighted = 0
+
+    def current_command(self) -> str | None:
+        idx = self.highlighted
+        if idx is None:
+            return None
+        try:
+            opt = self.get_option_at_index(idx)
+        except Exception:
+            return None
+        prompt = getattr(opt, "prompt", "")
+        return str(prompt).split("  ", 1)[0].strip()
+
+    def hide(self) -> None:
+        self.display = False
+
+    def show(self) -> None:
+        self.display = True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# StatusRow — model/provider line under the prompt (OpenCode-style)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class StatusRow(Static):
+    DEFAULT_CSS = """
+    StatusRow {
+        height: 1;
+        layout: horizontal;
+        align: left middle;
+        color: #6c7086;
+    }
+    #status-model {
+        color: #89b4fa;
+        width: 1fr;
+    }
+    #status-hints {
+        color: #585b70;
+        width: auto;
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="status-model", markup=False)
+        yield Static("/ commands   ctrl+m model   ctrl+v paste   ctrl+c copy", id="status-hints", markup=False)
+
+    def set_model_info(self, model: str, provider: str) -> None:
+        try:
+            self.query_one("#status-model", Static).update(
+                f"build · {model or 'no model'}" + (f" · {provider}" if provider else "")
+            )
+        except Exception:
+            pass

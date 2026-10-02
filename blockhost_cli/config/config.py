@@ -112,15 +112,15 @@ class Config(BaseModel):
 
     @property
     def api_key(self)-> str|None:
-        return os.environ.get("TIAGA_API_KEY") or self.api_key_value
+        return os.environ.get("BLOCKHOST_API_KEY") or os.environ.get("TIAGA_API_KEY") or self.api_key_value
 
     @api_key.setter
     def api_key(self,value:str|None)->None:
         self.api_key_value = value
         if value is None:
-            os.environ.pop("TIAGA_API_KEY",None)
+            os.environ.pop("BLOCKHOST_API_KEY", None)
         else:
-            os.environ["TIAGA_API_KEY"] = value
+            os.environ["BLOCKHOST_API_KEY"] = value
 
     @property
     def base_url(self)->str|None:

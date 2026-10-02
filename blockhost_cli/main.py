@@ -127,6 +127,12 @@ class _MinimalUICompat:
     def post_message(self, text: str) -> None:
         self._m.post_message(text)
 
+    def set_model_info(self, model: str, provider: str) -> None:
+        _ = model, provider  # minimal UI has no status row
+
+    def open_provider_dialog(self) -> None:
+        pass  # minimal UI keeps the text-based /model flow
+
     def shutdown(self) -> None:
         self._m.shutdown()
 
@@ -151,7 +157,7 @@ class CLI:
         else:
             from blockhost_cli.ui.render import TUI
 
-            self.ui = TUI(None, config)
+            self.ui = TUI(None, config, provider_callback=self._apply_provider_config)
             self._tui_mode = True
         self.persistence_manager = PersistenceManager()
 
@@ -160,12 +166,43 @@ class CLI:
     def _ui_note(self, text: str) -> None:
         self.ui.post_message(text)
 
+    def _apply_provider_config(self, api_key: str | None = None, base_url: str | None = None, model: str | None = None) -> None:
+        """Apply provider dialog results to the LIVE config (in place) and persist."""
+        values: dict[str, Any] = {}
+        try:
+            if model:
+                self.config.model.name = model
+                values["model"] = {"name": model}
+            if api_key:
+                self.config.api_key_value = api_key
+                values["api_key"] = api_key
+            if base_url:
+                self.config.base_url_value = base_url
+                values["base_url"] = base_url
+            if values:
+                update_config(values)
+            from blockhost_cli.ui.app import detect_provider_label
+
+            label = detect_provider_label(self.config.api_key_value, self.config.base_url_value)
+            self.ui.set_model_info(self.config.model_name, label)
+            self._ui_note(
+                f"provider set: {self.config.model_name or '-'}"
+                + (f" · {label or 'custom'}" if label else "")
+            )
+        except Exception as exc:
+            self._ui_note(f"failed to save provider config: {exc}")
+
     def _show_welcome(self, user_display: str | None) -> None:
         if self._tui_mode:
-            lines = [f"model: {self.config.model_name or 'not set'}"]
-            if user_display:
-                lines.append(f"user: {user_display}")
+            lines = [f"user: {user_display}" if user_display else ""]
+            lines = [ln for ln in lines if ln]
             self.ui.print_welcome("▲ Blockhost", lines)
+            from blockhost_cli.ui.app import detect_provider_label
+
+            self.ui.set_model_info(
+                self.config.model_name,
+                detect_provider_label(self.config.api_key_value, self.config.base_url_value),
+            )
         else:
             self.ui.print_welcome(user_display=user_display)
 
@@ -531,6 +568,8 @@ class CLI:
                     self._ui_note(f"model set: {args}")
                 except Exception as exc:
                     self._ui_note(f"failed to reload config: {exc}")
+            elif self._tui_mode:
+                self.ui.open_provider_dialog()
             else:
                 self._ui_note(f"current model: {self.config.model_name}")
 

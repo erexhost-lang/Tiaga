@@ -91,9 +91,12 @@ class TUI:
     for the caller and marshal work onto the app loop.
     """
 
-    def __init__(self, console: Console | None, config: Config) -> None:
+    def __init__(self, console: Console | None, config: Config, provider_callback=None) -> None:
         self.config = config
         self.cwd = config.cwd
+        # Called with (api_key, base_url, model) after the provider dialog
+        # confirms; owned by the CLI so it can mutate the live config.
+        self._provider_callback = provider_callback
 
         self._rich_console = console or _get_console()
 
@@ -333,6 +336,33 @@ class TUI:
             return
         if self._app_loop and not self._app_loop.is_closed():
             self._call(self._ensure_app().chat.add_assistant_text(text))
+
+    # ── model / provider ──────────────────────────────────────────────────────
+
+    def set_model_info(self, model: str, provider: str) -> None:
+        if self._app_loop and not self._app_loop.is_closed():
+            self._post(self._ensure_app().chat_set_model_info, model, provider)
+
+    def open_provider_dialog(self) -> None:
+        """Open the provider/model selector; blocks until closed (main thread)."""
+        app = self._ensure_app()
+        current_model = self.config.model_name or ""
+        result = self._call(app.request_provider(current_model), timeout=None)
+        if not result:
+            return
+        if self._provider_callback:
+            try:
+                self._provider_callback(
+                    api_key=result.get("api_key"),
+                    base_url=result.get("base_url"),
+                    model=result.get("model"),
+                )
+            except Exception:
+                pass
+        from blockhost_cli.ui.app import detect_provider_label
+
+        label = detect_provider_label(result.get("api_key"), result.get("base_url"))
+        self.set_model_info(result.get("model") or current_model, label)
     # ── output-renderables builder ───────────────────────────────────────────
 
     def _build_tool_output_renderables(

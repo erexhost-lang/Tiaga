@@ -128,13 +128,22 @@ Screen {
 
 /* ── input bar ────────────────────────────────────────────────────────── */
 #input-bar {
-    height: 3;
+    height: auto;
+    min-height: 4;
     border: tall #2a2e3e;
     background: #1e2030;
     padding: 0 1;
+    layout: vertical;
+    margin: 0 0 0 0;
+}
+#input-row {
+    height: 1;
     layout: horizontal;
     align: left middle;
-    margin: 0 0 0 0;
+}
+#status-hints {
+    color: #585b70;
+    padding: 0 0 0 1;
 }
 #chat-input {
     background: transparent;
