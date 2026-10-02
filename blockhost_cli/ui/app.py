@@ -33,6 +33,7 @@ from textual.containers import ScrollableContainer, Vertical, Horizontal
 from textual.geometry import Size
 from textual.screen import Screen
 from textual.widgets import Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 from .theme import TEXTUAL_CSS
 from .widgets import (
@@ -341,8 +342,10 @@ class ChatScreen(Screen):
         except Exception:
             pass
         if text == "/model" and getattr(self.app, "_provider_callback", None):
-            # Open the visual provider dialog instead of the text flow
-            self.run_worker(self._run_provider_dialog(), name="provider-dialog", exclusive=False)
+            # /model switches models for the current provider (visual dialog)
+            self.run_worker(
+                self._run_provider_dialog(mode="model"), name="provider-dialog", exclusive=False
+            )
             return
         if self._pending_input and not self._pending_input.done():
             self._pending_input.set_result(text)
@@ -364,8 +367,13 @@ class ChatScreen(Screen):
         except Exception:
             pass
 
-    async def _run_provider_dialog(self) -> None:
-        result = await self.app.request_provider(self._current_model)
+    async def _run_provider_dialog(self, mode: str = "provider") -> None:
+        result = await self.app.request_provider(
+            self._current_model,
+            current_provider=self._current_provider,
+            has_key=bool(getattr(self.app, "_cli_has_key", False)),
+            mode=mode,
+        )
         if not result:
             return
         callback = getattr(self.app, "_provider_callback", None)
@@ -384,7 +392,9 @@ class ChatScreen(Screen):
         )
 
     def action_open_provider(self) -> None:
-        self.run_worker(self._run_provider_dialog(), name="provider-dialog", exclusive=False)
+        self.run_worker(
+            self._run_provider_dialog(mode="provider"), name="provider-dialog", exclusive=False
+        )
 
     def action_focus_command(self) -> None:
         try:
@@ -584,10 +594,21 @@ class BlockhostApp(App):
         """Update the status row (must run on the app thread)."""
         self._chat_screen.set_model_info(model, provider)
 
-    async def request_provider(self, current_model: str = ""):
-        """Push the provider dialog and await its result dict (or None)."""
+    async def request_provider(
+        self,
+        current_model: str = "",
+        current_provider: str = "",
+        has_key: bool = False,
+        mode: str = "provider",
+    ):
+        """Push the provider/model dialog and await its result dict (or None)."""
         future: asyncio.Future = asyncio.get_event_loop().create_future()
-        dialog = ProviderDialog(current_model=current_model)
+        dialog = ProviderDialog(
+            current_model=current_model,
+            current_provider=current_provider,
+            has_key=has_key,
+            mode=mode,
+        )
         dialog._result_future = future
         self.push_screen(dialog)
         return await future
@@ -636,59 +657,120 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
     {
         "id": "nvidia",
         "label": "NVIDIA NIM  (GLM & open models)",
-        "models": ["z-ai/glm-5.3-flash", "deepseek-ai/deepseek-r1", "meta/llama-3.3-70b-instruct"],
-        "base_url": None,
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "models": [
+            ("z-ai/glm-5.3-flash", "fast GLM flash reasoning"),
+            ("nvidia/nemotron-4-340b-instruct", "NVIDIA flagship"),
+            ("meta/llama-3.3-70b-instruct", "TensorRT-LLM tuned"),
+            ("microsoft/phi-4", "small dense reasoning"),
+        ],
         "needs_key": True,
         "key_hint": "nvapi-… key from build.nvidia.com",
+        "key_prefix": "nvapi-",
     },
     {
         "id": "zhipu",
         "label": "Zhipu GLM  (open.bigmodel.cn)",
-        "models": ["glm-4.6", "glm-4.5-air"],
-        "base_url": None,
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "models": [
+            ("glm-5", "latest flagship open weights"),
+            ("glm-4.5", "advanced reasoning / agentic"),
+            ("glm-4.5-air", "lighter reasoning tier"),
+            ("glm-4-flash", "near-zero cost, high volume"),
+        ],
         "needs_key": True,
         "key_hint": "API key from open.bigmodel.cn",
+        "key_prefix": "",
     },
     {
         "id": "openai",
         "label": "OpenAI",
-        "models": ["gpt-4o", "gpt-4o-mini"],
-        "base_url": None,
+        "base_url": "https://api.openai.com/v1",
+        "models": [
+            ("gpt-6-astra", "latest flagship reasoning"),
+            ("gpt-6.1-sol", "balanced, faster execution"),
+            ("gpt-6-luna", "budget / high volume"),
+            ("gpt-4o", "proven multimodal workhorse"),
+            ("gpt-4o-mini", "cheap lightweight automation"),
+        ],
         "needs_key": True,
-        "key_hint": "sk-… key",
+        "key_hint": "sk-… key from platform.openai.com",
+        "key_prefix": "sk-",
     },
     {
         "id": "anthropic",
         "label": "Anthropic",
-        "models": ["claude-sonnet-4-5", "claude-haiku-4-5"],
-        "base_url": None,
+        "base_url": "https://api.anthropic.com/v1",
+        "models": [
+            ("claude-5-opus", "frontier powerhouse"),
+            ("claude-5.5-sonnet", "fast flagship"),
+            ("claude-4.5-haiku", "speed tier"),
+        ],
         "needs_key": True,
-        "key_hint": "sk-ant-… key",
+        "key_hint": "sk-ant-… key from console.anthropic.com",
+        "key_prefix": "sk-ant-",
     },
     {
         "id": "groq",
         "label": "Groq  (fast open models)",
-        "models": ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"],
-        "base_url": None,
+        "base_url": "https://api.groq.com/openai/v1",
+        "models": [
+            ("llama-3.3-70b-versatile", "flagship open model"),
+            ("deepseek-r1-distill-llama-70b", "deep reasoning, fast"),
+            ("llama-3.1-8b-instant", "ultra-low latency"),
+        ],
         "needs_key": True,
         "key_hint": "gsk_… key from console.groq.com",
+        "key_prefix": "gsk_",
     },
     {
         "id": "ollama",
         "label": "Ollama  (local, no key)",
-        "models": ["llama3.2", "qwen2.5-coder"],
-        "base_url": "http://127.0.0.1:11434/v1",
+        "base_url": "http://localhost:11434/v1",
+        "models": [
+            ("deepseek-r1", "local reasoning, 7b/14b/32b"),
+            ("qwen2.5-coder", "best local coding, 7b/32b"),
+            ("llama3.2", "tiny, 1b/3b laptops"),
+        ],
         "needs_key": False,
         "key_hint": "",
+        "key_prefix": "",
+    },
+    {
+        "id": "lmstudio",
+        "label": "LM Studio  (local, no key)",
+        "base_url": "http://localhost:1234/v1",
+        "models": [],
+        "needs_key": False,
+        "key_hint": "",
+        "key_prefix": "",
+    },
+    {
+        "id": "vllm",
+        "label": "vLLM / local NIM  (self-hosted)",
+        "base_url": "http://localhost:8000/v1",
+        "models": [],
+        "needs_key": False,
+        "key_hint": "",
+        "key_prefix": "",
     },
     {
         "id": "custom",
         "label": "Custom OpenAI-compatible endpoint",
-        "models": [],
         "base_url": None,
-        "needs_key": True,
+        "models": [],
+        "needs_key": False,
         "key_hint": "any OpenAI-compatible server",
+        "key_prefix": "",
     },
+]
+
+# Common local endpoint defaults, offered when a custom base URL is entered.
+CUSTOM_BASE_URL_HINTS = [
+    ("LM Studio", "http://localhost:1234/v1"),
+    ("vLLM / local NIM", "http://localhost:8000/v1"),
+    ("Oobabooga TextGen", "http://localhost:5000/v1"),
+    ("Ollama", "http://localhost:11434/v1"),
 ]
 
 
@@ -700,8 +782,14 @@ def detect_provider_label(api_key: str | None, base_url: str | None) -> str:
         return "nvidia"
     if "bigmodel.cn" in url or "zhipu" in url:
         return "zhipu"
+    if "api.openai.com" in url:
+        return "openai"
+    if "api.anthropic.com" in url:
+        return "anthropic"
+    if "api.groq.com" in url:
+        return "groq"
     if "localhost" in url or "127.0.0.1" in url:
-        return "ollama"
+        return "local"
     if key.startswith("sk-ant-"):
         return "anthropic"
     if key.startswith("gsk_"):
@@ -714,7 +802,14 @@ def detect_provider_label(api_key: str | None, base_url: str | None) -> str:
 
 
 class ProviderDialog(Screen):
-    """Searchable provider → model → API key flow, OpenCode-style."""
+    """Two flows in one dialog:
+
+    mode="provider" — connect a provider: search list -> model -> API key
+                      (asked only when no compatible key is configured);
+                      base_url comes from the preset, editable for custom.
+    mode="model"    — switch model for the current provider (no key/base_url
+                      steps), with an escape hatch to the provider flow.
+    """
 
     BINDINGS = [
         Binding("escape", "dismiss_dialog", "Close", show=False),
@@ -726,8 +821,8 @@ class ProviderDialog(Screen):
         background: #1a1e2e 60%;
     }
     #provider-box {
-        width: 72;
-        max-height: 22;
+        width: 74;
+        max-height: 24;
         background: #1e2030;
         border: round #3a3e4e;
         padding: 1 2;
@@ -765,9 +860,19 @@ class ProviderDialog(Screen):
     }
     """
 
-    def __init__(self, current_model: str = "", **kwargs: Any) -> None:
+    def __init__(
+        self,
+        current_model: str = "",
+        current_provider: str = "",
+        has_key: bool = False,
+        mode: str = "provider",
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self._current_model = current_model
+        self._current_provider = current_provider
+        self._has_key = has_key
+        self._mode = mode
         self._step = "provider"
         self._selected: dict[str, Any] | None = None
         self._model = ""
@@ -788,11 +893,32 @@ class ProviderDialog(Screen):
             yield Static("", id="provider-hint", markup=False)
 
     def on_mount(self) -> None:
-        self._show_providers()
+        if self._mode == "model":
+            self._show_models_for_current()
+        else:
+            self._show_providers()
         self.query_one("#provider-input", Input).styles.display = "none"
-        self.query_one("#provider-search", Input).focus()
+        self._focus_visible_entry()
 
-    # ── steps ────────────────────────────────────────────────────────────────
+    def _focus_visible_entry(self) -> None:
+        try:
+            listing = self.query_one("#provider-list", OptionList)
+            if listing.display and listing.option_count:
+                return  # list keeps its own highlight/focus handling
+        except Exception:
+            pass
+        try:
+            self.query_one("#provider-search", Input).focus()
+        except Exception:
+            pass
+
+    # ── step renderers ───────────────────────────────────────────────────────
+
+    def _set_title(self, text: str) -> None:
+        try:
+            self.query_one("#provider-title", Static).update(text)
+        except Exception:
+            pass
 
     def _set_hint(self, text: str) -> None:
         try:
@@ -802,31 +928,68 @@ class ProviderDialog(Screen):
 
     def _show_providers(self) -> None:
         self._step = "provider"
-        self._set_hint("enter select · esc close")
+        self._set_title("Connect a provider")
+        self._set_hint("enter select · type to search · esc close")
         listing = self.query_one("#provider-list", OptionList)
         listing.clear_options()
         query = self.query_one("#provider-search", Input).value.strip().lower()
         for preset in PROVIDER_PRESETS:
             if query and query not in preset["label"].lower() and query not in preset["id"]:
                 continue
-            listing.add_option(Text(preset["label"], style="#cdd6f4"))
+            listing.add_option(Option(Text(preset["label"], style="#cdd6f4"), id=preset["id"]))
         self.query_one("#provider-search", Input).styles.display = "block"
         self.query_one("#provider-input", Input).styles.display = "none"
         listing.display = True
         if listing.option_count:
             listing.highlighted = 0
 
+    def _preset_models(self, preset: dict[str, Any]) -> list[tuple[str, str]]:
+        return [(name, hint) for name, hint in preset.get("models", [])]
+
     def _show_models(self, preset: dict[str, Any]) -> None:
+        """Model picker for a specific preset (provider mode)."""
         self._step = "model"
         self._selected = preset
-        self._set_hint(f"{preset['label']} · enter select · esc back")
+        self._set_title(f"Model · {preset['id']}")
+        self._set_hint("enter select · esc back")
         listing = self.query_one("#provider-list", OptionList)
         listing.clear_options()
-        for model in preset["models"]:
-            listing.add_option(Text(model, style="#cdd6f4"))
-        listing.add_option(Text("✎  Type a custom model…", style="#89b4fa"))
+        for name, hint in self._preset_models(preset):
+            listing.add_option(Option(
+                Text.assemble((name, "bold #cdd6f4"), (f"  — {hint}" if hint else "", "#6c7086")),
+                id=name,
+            ))
+        listing.add_option(Option(Text("✎  Type a custom model…", style="#89b4fa"), id="__custom__"))
+        self.query_one("#provider-input", Input).styles.display = "none"
         listing.display = True
         listing.highlighted = 0
+
+    def _show_models_for_current(self) -> None:
+        """Model picker for the CURRENTLY configured provider (model mode)."""
+        self._set_title("Switch model")
+        preset = next((p for p in PROVIDER_PRESETS if p["id"] == self._current_provider), None)
+        if preset is None:
+            # Nothing (or an unrecognized endpoint) configured — offer common models.
+            merged: dict[str, str] = {}
+            for p in PROVIDER_PRESETS:
+                for name, hint in self._preset_models(p):
+                    merged.setdefault(name, hint)
+            listing = self.query_one("#provider-list", OptionList)
+            listing.clear_options()
+            for name, hint in merged.items():
+                listing.add_option(Option(
+                    Text.assemble((name, "bold #cdd6f4"), (f"  — {hint}", "#6c7086")), id=name
+                ))
+            listing.add_option(Option(Text("✎  Type a custom model…", style="#89b4fa"), id="__custom__"))
+            listing.add_option(Option(Text("↔  Connect a different provider…", style="#89b4fa"), id="__provider__"))
+            listing.display = True
+            listing.highlighted = 0
+            self._step = "model"
+            self._selected = None
+            self._set_hint("enter switch · esc close")
+            self.query_one("#provider-search", Input).styles.display = "none"
+            return
+        self._show_models(preset)
 
     def _show_text_step(self, kind: str) -> None:
         self._step = kind
@@ -836,33 +999,42 @@ class ProviderDialog(Screen):
         entry.value = ""
         entry.password = kind == "key"
         if kind == "model":
-            entry.placeholder = "Model name (e.g. glm-5.3-flash)"
+            entry.placeholder = "Model name (e.g. glm-5)"
             self._set_hint("enter confirm · esc back")
-        elif kind == "key":
+        elif kind == "base_url":
+            entry.placeholder = "Base URL — e.g. http://localhost:1234/v1 (LM Studio)"
+            hints = "  ".join(f"{n}: {u}" for n, u in CUSTOM_BASE_URL_HINTS)
+            self._set_hint(f"enter confirm · esc back · defaults: {hints}")
+        elif kind == "key_optional":
+            entry.placeholder = "API key (ctrl+v) — leave empty for none"
+            self._set_hint("enter confirm · esc back")
+        else:  # key
             entry.placeholder = "Paste API key (ctrl+v) — empty keeps current"
-            self._set_hint(f"{self._selected.get('key_hint', '')} · enter confirm · esc back")
-        else:
-            entry.placeholder = "Base URL (OpenAI-compatible, e.g. http://host/v1)"
-            self._set_hint("enter confirm · esc back")
+            self._set_hint(f"{(self._selected or {}).get('key_hint', '')} · enter confirm · esc back")
         entry.styles.display = "block"
         entry.focus()
 
-    def _confirm_key(self) -> None:
-        entry = self.query_one("#provider-input", Input)
-        self._api_key = entry.value.strip()
+    # ── flow transitions ─────────────────────────────────────────────────────
+
+    def _after_model_selected(self) -> None:
         preset = self._selected or {}
-        if preset.get("id") == "custom" and not self._base_url:
-            self._show_text_step("base_url")
+        if preset.get("id") == "custom":
+            self._show_text_step("key_optional")
+            return
+        if preset.get("needs_key") and not (self._has_key and self._current_provider == preset["id"]):
+            self._show_text_step("key")
             return
         self._finish()
 
     def _finish(self) -> None:
+        preset = self._selected or {}
         model = self._model or self._current_model
+        base_url = self._base_url or preset.get("base_url")
         result = {
-            "provider": (self._selected or {}).get("id", ""),
+            "provider": preset.get("id", ""),
             "model": model,
             "api_key": self._api_key or None,
-            "base_url": self._base_url or (self._selected or {}).get("base_url"),
+            "base_url": base_url,
         }
         if self._result_future and not self._result_future.done():
             self._result_future.set_result(result)
@@ -878,67 +1050,80 @@ class ProviderDialog(Screen):
         if event.input.id == "provider-search":
             listing = self.query_one("#provider-list", OptionList)
             if listing.display and listing.option_count:
-                self._on_list_enter(listing)
+                self._pick_highlighted(listing)
         elif event.input.id == "provider-input":
             value = event.input.value.strip()
             if self._step == "model":
                 self._model = value
-                if (self._selected or {}).get("needs_key"):
-                    self._show_text_step("key")
-                else:
-                    self._finish()
+                self._after_model_selected()
             elif self._step == "key":
-                self._confirm_key()
+                self._api_key = value
+                self._finish()
+            elif self._step == "key_optional":
+                self._api_key = value
+                self._finish()
             elif self._step == "base_url":
                 self._base_url = value
-                self._finish()
+                self._show_text_step("model")
 
-    def _on_list_enter(self, listing: OptionList) -> None:
+    def _pick_highlighted(self, listing: OptionList) -> None:
         idx = listing.highlighted
         if idx is None:
             return
+        try:
+            opt = listing.get_option_at_index(idx)
+        except Exception:
+            return
+        opt_id = getattr(opt, "id", None)
+
         if self._step == "provider":
-            query = self.query_one("#provider-search", Input).value.strip().lower()
-            visible = [
-                p for p in PROVIDER_PRESETS
-                if not query or query in p["label"].lower() or query in p["id"]
-            ]
-            if 0 <= idx < len(visible):
-                preset = visible[idx]
-                if preset["models"]:
-                    self._show_models(preset)
-                else:
-                    self._selected = preset
-                    self._show_text_step("model")
-        elif self._step == "model":
-            if idx < listing.option_count - 1:
-                try:
-                    self._model = str(listing.get_option_at_index(idx).prompt)
-                except Exception:
-                    self._model = ""
-                if (self._selected or {}).get("needs_key"):
-                    self._show_text_step("key")
-                else:
-                    self._finish()
+            preset = next((p for p in PROVIDER_PRESETS if p["id"] == opt_id), None)
+            if preset is None:
+                return
+            self._selected = preset
+            self._base_url = ""  # preset default applied at finish unless custom
+            if preset["models"]:
+                self._show_models(preset)
             else:
+                # lmstudio / vllm / custom: confirm/edit endpoint, then model
+                if preset.get("base_url"):
+                    entry = self.query_one("#provider-input", Input)
+                    self._step = "base_url"
+                    listing.display = False
+                    entry.value = preset["base_url"]
+                    entry.password = False
+                    entry.placeholder = "Base URL — edit if needed"
+                    self._set_hint("enter confirm · esc back")
+                    entry.styles.display = "block"
+                    entry.focus()
+                else:
+                    self._show_text_step("base_url")
+        elif self._step == "model":
+            if opt_id == "__custom__":
                 self._show_text_step("model")
+            elif opt_id == "__provider__":
+                self._show_providers()
+            elif opt_id:
+                self._model = opt_id
+                self._after_model_selected()
 
     def on_option_list_option_selected(self, event: Any) -> None:
         if event.option_list.id == "provider-list":
-            self._on_list_enter(event.option_list)
+            self._pick_highlighted(event.option_list)
             event.stop()
 
     def action_dismiss_dialog(self) -> None:
-        if self._step in ("model", "key", "base_url") and self._selected is not None:
-            if self._step in ("key", "base_url") and self._model:
-                # back from key/base_url entry to model list
-                if (self._selected or {}).get("models"):
+        if self._step in ("model", "key", "key_optional", "base_url"):
+            if self._step in ("key", "key_optional", "base_url") and self._model:
+                # back from a text step to the model list
+                if self._selected and self._selected.get("models") is not None:
                     self._show_models(self._selected)
                 else:
                     self._show_text_step("model")
-            else:
+                return
+            if self._selected is not None and self._mode == "provider":
                 self._show_providers()
-            return
+                return
         if self._result_future and not self._result_future.done():
             self._result_future.set_result(None)
         self.app.pop_screen()

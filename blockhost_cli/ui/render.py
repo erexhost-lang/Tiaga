@@ -23,7 +23,7 @@ from blockhost_cli.context.text import truncate_text
 from blockhost_cli.tools_manager.base import ToolConfirmation
 from blockhost_cli.utils.path import display_path_relative_to_cwd
 
-from .app import BlockhostApp
+from .app import BlockhostApp, detect_provider_label
 from .theme import RICH_THEME
 
 
@@ -366,10 +366,27 @@ class TUI:
             self._post(self._ensure_app().chat_set_model_info, model, provider)
 
     def open_provider_dialog(self) -> None:
-        """Open the provider/model selector; blocks until closed (main thread)."""
+        """Open the 'Connect a provider' flow; blocks until closed (main thread)."""
+        self._open_dialog(mode="provider")
+
+    def open_model_dialog(self) -> None:
+        """Open the model switcher for the current provider; blocks until closed."""
+        self._open_dialog(mode="model")
+
+    def _open_dialog(self, mode: str = "provider") -> None:
         app = self._ensure_app()
         current_model = self.config.model_name or ""
-        result = self._call(app.request_provider(current_model), timeout=None)
+        current_provider = detect_provider_label(self.config.api_key_value, self.config.base_url_value)
+        has_key = bool((self.config.api_key_value or "").strip()) and self.config.api_key_value != "set_api_key"
+        result = self._call(
+            app.request_provider(
+                current_model,
+                current_provider=current_provider,
+                has_key=has_key,
+                mode=mode,
+            ),
+            timeout=None,
+        )
         if not result:
             return
         if self._provider_callback:
@@ -381,8 +398,6 @@ class TUI:
                 )
             except Exception:
                 pass
-        from blockhost_cli.ui.app import detect_provider_label
-
         label = detect_provider_label(result.get("api_key"), result.get("base_url"))
         self.set_model_info(result.get("model") or current_model, label)
     # ── output-renderables builder ───────────────────────────────────────────

@@ -131,6 +131,9 @@ class _MinimalUICompat:
         _ = model, provider  # minimal UI has no status row
 
     def open_provider_dialog(self) -> None:
+        pass  # minimal UI keeps the text-based /model + /api_key flow
+
+    def open_model_dialog(self) -> None:
         pass  # minimal UI keeps the text-based /model flow
 
     def shutdown(self) -> None:
@@ -569,7 +572,7 @@ class CLI:
                 except Exception as exc:
                     self._ui_note(f"failed to reload config: {exc}")
             elif self._tui_mode:
-                self.ui.open_provider_dialog()
+                self.ui.open_model_dialog()
             else:
                 self._ui_note(f"current model: {self.config.model_name}")
 
@@ -601,6 +604,12 @@ class CLI:
                     self._ui_note(f"failed to reload config: {exc}")
             else:
                 self._ui_note(f"current base url: {self.config.base_url_value}")
+
+        elif cmd == "/provider":
+            if self._tui_mode and hasattr(self.ui, "open_provider_dialog"):
+                self.ui.open_provider_dialog()
+            else:
+                self._ui_note("provider setup: use /api_key, /base_url and /model")
 
         elif cmd == "/approval":
             if args:

@@ -378,7 +378,7 @@ class FooterBar(Static):
 
     _BINDINGS: list[tuple[str, str]] = [
         ("/", "commands"),
-        ("^m", "model"),
+        ("^m", "provider"),
         ("^v", "paste"),
         ("^c", "copy"),
         ("⏎", "Send"),
@@ -577,7 +577,8 @@ def clipboard_paste() -> str | None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 SLASH_COMMANDS: list[tuple[str, str]] = [
-    ("/model", "Model / provider selector dialog"),
+    ("/model", "Switch model for the current provider"),
+    ("/provider", "Connect a provider (endpoint + API key)"),
     ("/help", "Show available commands"),
     ("/approval", "Change approval mode (on_request / always / never)"),
     ("/config", "Show current configuration"),
@@ -754,7 +755,7 @@ class StatusRow(Static):
 
     def compose(self) -> ComposeResult:
         yield Static("", id="status-model", markup=False)
-        yield Static("/ commands   ctrl+m model   ctrl+v paste   ctrl+c copy", id="status-hints", markup=False)
+        yield Static("/ commands   ctrl+m provider   ctrl+v paste   ctrl+c copy", id="status-hints", markup=False)
 
     def set_model_info(self, model: str, provider: str) -> None:
         try:
