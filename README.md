@@ -45,7 +45,7 @@ bh login
 If your email is not yet verified, the CLI will automatically prompt you for your 6-digit verification code:
 ```text
 ▲ Blockhost CLI • Blockhost Cloud Platform
-! No active login found. Please sign in to your Trivia / Blockhost account:
+! No active login found. Please sign in to your Blockhost account:
 
 ? Email: developer@example.com
 ? Password: ••••••••••••
@@ -104,13 +104,13 @@ bh "add CORS middleware to main.py"
 
 | Command | Description |
 | :--- | :--- |
-| `bh login` | Sign in with your Trivia / Blockhost credentials (supports inline OTP verification). |
+| `bh login` | Sign in with your Blockhost credentials (supports inline OTP verification). |
 | `bh logout` | Sign out and clear stored credentials (`~/.config/blockhost/auth.json`). |
 | `bh whoami` | Show authenticated user, email, and connected API endpoint. |
 | `bh projects` (or `bh ls`) | List all your projects deployed on Blockhost Cloud. |
 | `bh link` | Interactively link the current local directory to a cloud project. |
 | `bh unlink` | Disconnect the current directory from its cloud project. |
-| `bh pull` | Pull files from your Trivia web workspace into your local workspace. |
+| `bh pull` | Pull files from your Blockhost Studio workspace into your local workspace. |
 | `bh dev` | Start the local hot-reloading dev server with port collision detection. |
 | `bh deploy` | Bundle and deploy your application directly to Blockhost PaaS. |
 | `bh logs` | Stream live runtime logs from Blockhost containers. |
