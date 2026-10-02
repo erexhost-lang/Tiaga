@@ -130,26 +130,25 @@ Blockhost CLI operates as the terminal client within a unified 3-tier ecosystem:
               ┌─────────────┴─────────────┐
               ▼                           ▼
  ┌───────────────────────────┐ ┌───────────────────────────┐
- │        TRIVIA API         │ │      BLOCKHOST PAAS       │
+ │     BLOCKHOST STUDIO      │ │      BLOCKHOST CLOUD      │
  │  • AI Code Generation     │ │  • Bare-Metal & Cloud VMs │
  │  • Workspaces & Sync      │ │  • Caddy Auto-SSL Routing │
  │  • 6-digit Email OTP Auth │ │  • Container Hypervisor   │
  └─────────────▲─────────────┘ └─────────────▲─────────────┘
                │                             │
-               │        Blockhost CLI CLI            │
+               │        Blockhost CLI        │
                └──────────────┬──────────────┘
                               │
                     ┌─────────▼─────────┐
                     │    LOCAL SYSTEM   │
-                    │ ~/.config/seems-  │
-                    │ tiaga/auth.json   │
-                    │ tiaga/sessions.db │
+                    │ ~/.config/        │
+                    │ blockhost/…       │
                     └───────────────────┘
 ```
 
-1. **Trivia Web**: The visual canvas for vibe-coding and rapid prototyping.
-2. **Blockhost CLI CLI**: The hacker's terminal tool for local refinement, debugging, and terminal automation.
-3. **Blockhost**: The compute engine that runs the containers, custom domains, and managed databases.
+1. **Blockhost Studio**: The visual canvas for vibe-coding and rapid prototyping.
+2. **Blockhost CLI**: The hacker's terminal tool for local refinement, debugging, and terminal automation.
+3. **Blockhost Cloud**: The compute engine that runs the containers, custom domains, and managed databases.
 
 ---
 
