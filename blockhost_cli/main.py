@@ -79,6 +79,27 @@ async def _restore_session_from_snapshot(agent: Agent, config: Config, snapshot:
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
+def _format_session_rows(sessions: list[dict], current_id: str | None = None) -> list[str]:
+    """Human-readable /sessions rows: title first, latest session LAST.
+
+    Untitled sessions fall back to "(untitled)"; the short id is kept at the
+    end of each row for /resume reference. The active session is marked.
+    """
+    rows = sorted(sessions, key=lambda s: (s.get("updated_at") or ""))
+    out: list[str] = []
+    for s in rows:
+        title = (s.get("title") or "").strip() or "(untitled)"
+        updated = (s.get("updated_at") or "")[:16].replace("T", " ")
+        line = (
+            f"  {title}  —  {updated}  ·  {s.get('turn_count', 0)} turns"
+            f"  ({s['session_id'][:8]})"
+        )
+        if current_id and s.get("session_id") == current_id:
+            line += "  ← current"
+        out.append(line)
+    return out
+
+
 class _MinimalUICompat:
     """Adapts ModernUI to the rich UI interface used by the event loop.
 
@@ -489,14 +510,18 @@ class CLI:
             if not sessions:
                 self._ui_note("no saved sessions")
             else:
-                self._ui_note("saved sessions")
-                for s in sessions:
-                    title_part = f"  [{s['title']}]" if s.get("title") else "  [Untitled]"
-                    proj_part = f"  ({s['project_name']})" if s.get("project_name") else ""
-                    self._ui_note(
-                        f"  {s['session_id'][:8]}...{title_part}{proj_part}  "
-                        f"updated: {s['updated_at'][:16]}  turns: {s['turn_count']}"
-                    )
+                current_id = (
+                    self.agent.session.session_id
+                    if self.agent and self.agent.session
+                    else None
+                )
+                rows = _format_session_rows(sessions, current_id)
+                if linked_proj_id:
+                    self._ui_note("saved sessions for this project (latest at bottom)")
+                else:
+                    self._ui_note("saved sessions (latest at bottom)")
+                for row in rows:
+                    self._ui_note(row)
 
         elif cmd == "/resume":
             target_id = args

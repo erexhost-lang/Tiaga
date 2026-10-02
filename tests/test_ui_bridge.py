@@ -189,3 +189,21 @@ def test_minimal_compat_maps_rich_interface():
     assert ("tcs", "read_file", {"path": "p"}) in inner_calls
     assert ("tce", "read_file", False, "nope") in inner_calls
     assert ("note", "note") in inner_calls
+
+
+def test_session_rows_title_first_latest_last():
+    from blockhost_cli.main import _format_session_rows
+
+    sessions = [
+        {"session_id": "0147374c-aaaa", "title": "Fix broken tests", "updated_at": "2026-10-02T15:38:00", "turn_count": 2},
+        {"session_id": "4ba510a4-bbbb", "title": "", "updated_at": "2026-10-02T15:34:00", "turn_count": 1},
+        {"session_id": "6d9394f0-cccc", "title": "Explain capabilities", "updated_at": "2026-10-02T15:29:00", "turn_count": 0},
+    ]
+    rows = _format_session_rows(sessions, current_id="0147374c-aaaa")
+    assert rows[0].startswith("  Explain capabilities")       # oldest first
+    assert rows[1].startswith("  (untitled)")                  # no title -> fallback
+    assert rows[2].startswith("  Fix broken tests")            # latest at bottom
+    assert "← current" in rows[2]                              # active marked
+    assert "(0147374c)" in rows[2]                             # short id kept
+    # uuids no longer lead any row
+    assert all(not r.strip().startswith(("0147", "4ba5", "6d93")) for r in rows)
