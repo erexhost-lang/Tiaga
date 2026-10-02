@@ -468,16 +468,21 @@ class TiagaApp(App):
         **kwargs: Any,
     ) -> None:
         driver_class = kwargs.pop("driver_class", None)
-        if driver_class is None and LinuxDriver is not None:
+        # Force the thread-safe driver only for worker-thread operation (the
+        # TUI bridge passes a mounted_event). Direct usage (demo, tests,
+        # headless) runs on the main thread with Textual's default driver.
+        if driver_class is None and mounted_event is not None and LinuxDriver is not None:
             driver_class = ThreadSafeLinuxDriver
         super().__init__(driver_class=driver_class, **kwargs)
         self._chat_screen = ChatScreen(title=title, cwd=cwd, mode=mode)
-        self._mounted_event = mounted_event
+        # NOTE: must not shadow Textual's internal `_mounted_event`
+        # (a cached_property on MessagePump); use a distinct name.
+        self._tiaga_mounted_event = mounted_event
 
     def on_mount(self) -> None:
         self.push_screen(self._chat_screen)
-        if self._mounted_event is not None:
-            self._mounted_event.set()
+        if self._tiaga_mounted_event is not None:
+            self._tiaga_mounted_event.set()
 
     # ── bridge methods (called from sync TUI wrapper via call_from_thread) ────
 

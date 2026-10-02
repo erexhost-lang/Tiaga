@@ -79,17 +79,95 @@ async def _restore_session_from_snapshot(agent: Agent, config: Config, snapshot:
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
+class _MinimalUICompat:
+    """Adapts ModernUI to the rich UI interface used by the event loop.
+
+    Lets the agent event path stay identical whether the Textual TUI or the
+    plain fallback UI is active (piped output, --tui minimal, CI).
+    """
+
+    def __init__(self, modern: "ModernUI"):
+        self._m = modern
+        self._streaming = False
+
+    def print_welcome(self, title: str, lines: list[str]) -> None:  # noqa: ARG002
+        self._m.print_welcome(user_display=None)
+
+    def begin_streaming(self, loading_text: str | None = None) -> None:
+        self._streaming = True
+
+    def stream_assistant_delta(self, content: str) -> None:
+        self._m.stream(content)
+
+    def end_assistance(self) -> None:
+        if self._streaming:
+            self._m.end_stream()
+        self._streaming = False
+
+    def render_tool_call_start(self, call_id: str, tool_kind: str, name: str, arguments) -> None:
+        _ = call_id, tool_kind
+        self._m.render_tool_call_start(name=name, arguments=arguments)
+
+    def render_tool_call_end(
+        self, call_id, tool_kind, name, success, error=None, output=None,
+        metadata=None, diff=None, truncated=False, exit_code=None,
+    ) -> None:
+        _ = call_id, tool_kind, output, metadata, diff, truncated, exit_code
+        self._m.render_tool_call_end(name=name, success=success, error=error)
+
+    def post_plan(self, items: list) -> None:
+        _ = items  # minimal UI has no plan panel
+
+    def prompt_user(self, prompt_text: str = "") -> str:
+        return self._m.prompt_user()
+
+    def handle_confirmation(self, confirmation) -> bool:
+        return self._m.handle_confirmation(confirmation)
+
+    def post_message(self, text: str) -> None:
+        self._m.post_message(text)
+
+    def shutdown(self) -> None:
+        self._m.shutdown()
+
+
+def _tool_kind_for(name: str) -> str:
+    if name in {"read_file", "list_dir", "grep", "glob"}:
+        return "read"
+    if name in {"write_file", "edit", "edit_file"}:
+        return "write"
+    if name in {"shell", "execute", "terminal"}:
+        return "exec"
+    return "tool"
+
+
 class CLI:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, ui_mode: str = "auto"):
         self.config = config
         self.agent: Agent | None = None
-        self.ui = ModernUI(config)
+        if ui_mode == "minimal" or (ui_mode == "auto" and not sys.stdout.isatty()):
+            self.ui = _MinimalUICompat(ModernUI(config))
+            self._tui_mode = False
+        else:
+            from tiaga.ui.render import TUI
+
+            self.ui = TUI(None, config)
+            self._tui_mode = True
         self.persistence_manager = PersistenceManager()
 
     # ── Internal helpers ───────────────────────────────────────────────────────
 
     def _ui_note(self, text: str) -> None:
         self.ui.post_message(text)
+
+    def _show_welcome(self, user_display: str | None) -> None:
+        if self._tui_mode:
+            lines = [f"model: {self.config.model_name or 'not set'}"]
+            if user_display:
+                lines.append(f"user: {user_display}")
+            self.ui.print_welcome("▲ Tiaga", lines)
+        else:
+            self.ui.print_welcome(user_display=user_display)
 
     def _build_session_snapshot(self) -> SessionSnapshot | None:
         if not self.agent or not self.agent.session or not self.agent.session.context_manager:
@@ -129,7 +207,7 @@ class CLI:
     # ── Run loops ──────────────────────────────────────────────────────────────
 
     async def run_interactive(self, resume_id: str | None = None, user_display: str | None = None):
-        self.ui.print_welcome(user_display=user_display)
+        self._show_welcome(user_display)
 
         async with Agent(self.config, self.ui.handle_confirmation) as agent:
             self.agent = agent
@@ -236,34 +314,61 @@ class CLI:
         final_response: str | None = None
 
         try:
+            self.ui.begin_streaming()
             async for event in self.agent.run(message):
 
-                if event.type == AgentEventType.TOOL_CALL_START:
+                if event.type == AgentEventType.PLAN:
+                    steps = event.data.get("steps") or []
+                    plan_items = [
+                        (
+                            str(step.get("step", i + 1)),
+                            f"{step.get('task', '')}"
+                            + (f"  [{step.get('tool')}]" if step.get("tool") else ""),
+                        )
+                        for i, step in enumerate(steps)
+                        if isinstance(step, dict)
+                    ]
+                    if plan_items:
+                        self.ui.post_plan(plan_items)
+
+                elif event.type == AgentEventType.TOOL_CALL_START:
                     self.ui.render_tool_call_start(
+                        call_id=event.data.get("call_id", "unknown"),
+                        tool_kind=_tool_kind_for(event.data.get("name", "")),
                         name=event.data.get("name", "unknown"),
                         arguments=event.data.get("arguments", {}),
                     )
 
                 elif event.type == AgentEventType.TOOL_CALL_END:
                     self.ui.render_tool_call_end(
+                        call_id=event.data.get("call_id", "unknown"),
+                        tool_kind=_tool_kind_for(event.data.get("name", "")),
                         name=event.data.get("name", "unknown"),
                         success=bool(event.data.get("success", False)),
                         error=event.data.get("error"),
+                        output=event.data.get("display_output") or event.data.get("output"),
+                        metadata=event.data.get("metadata"),
+                        diff=event.data.get("diff"),
+                        truncated=bool(event.data.get("truncated", False)),
+                        exit_code=event.data.get("exit_code"),
                     )
 
                 elif event.type == AgentEventType.TEXT_DELTA:
                     content = event.data.get("content", "")
-                    self.ui.stream(content)
+                    if content:
+                        self.ui.stream_assistant_delta(content)
 
                 elif event.type == AgentEventType.TEXT_COMPLETE:
                     final_response = event.data.get("content", "")
-                    self.ui.end_stream()
+                    self.ui.end_assistance()
 
                 elif event.type == AgentEventType.AGENT_ERROR:
                     self._ui_note(f"error: {event.data.get('error', 'unknown error')}")
 
         except Exception as exc:
             self._ui_note(f"agent crashed: {exc}")
+        finally:
+            self.ui.end_assistance()
 
         return final_response
 
@@ -514,10 +619,13 @@ class CLI:
 )
 @click.option("--cwd", "-c", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--resume", "-r", "resume_flag", is_flag=True, default=False, help="Interactively select and resume a past session")
+@click.option("--tui", "tui_mode", type=click.Choice(["auto", "textual", "minimal"]), default="auto",
+              help="Interface mode: textual TUI (default on a TTY) or plain minimal output")
 @click.pass_context
-def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False):
+def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False, tui_mode: str = "auto"):
     """Tiaga — AI coding assistant and Cloud Platform CLI."""
     ctx.ensure_object(dict)
+    ctx.obj["tui_mode"] = tui_mode
     if cwd:
         ctx.obj["cwd"] = cwd.resolve()
 
@@ -549,7 +657,7 @@ def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False)
         if not resume_id:
             return
 
-    cli = CLI(config)
+    cli = CLI(config, ui_mode=(ctx.obj or {}).get("tui_mode", "auto"))
 
     if prompt:
         result = asyncio.run(cli.run_single(prompt, resume_id=resume_id))
@@ -586,7 +694,7 @@ def chat_cmd(ctx: click.Context, prompt: str | None = None, cwd: Path | None = N
         if not resume_id:
             return
 
-    cli = CLI(config)
+    cli = CLI(config, ui_mode=(ctx.obj or {}).get("tui_mode", "auto"))
     if prompt:
         result = asyncio.run(cli.run_single(prompt, resume_id=resume_id))
         if result is None:
@@ -617,7 +725,7 @@ def resume_cmd(ctx: click.Context, session_id: str | None = None, cwd: Path | No
         if not session_id:
             return
 
-    cli = CLI(config)
+    cli = CLI(config, ui_mode=(ctx.obj or {}).get("tui_mode", "auto"))
     asyncio.run(cli.run_interactive(resume_id=session_id, user_display=user_display))
 
 

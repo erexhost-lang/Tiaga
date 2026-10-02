@@ -1,0 +1,191 @@
+"""UI bridge tests: event→UI mapping works for both the Textual TUI and the
+minimal fallback, without needing a real terminal."""
+
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tiaga.agent.events import AgentEvent, AgentEventType  # noqa: E402
+from tiaga.main import CLI, _MinimalUICompat, _tool_kind_for  # noqa: E402
+
+
+class RecordingUI:
+    def __init__(self):
+        self.calls = []
+
+    def begin_streaming(self, loading_text=None):
+        self.calls.append(("begin", loading_text))
+
+    def stream_assistant_delta(self, content):
+        self.calls.append(("delta", content))
+
+    def end_assistance(self):
+        self.calls.append(("end",))
+
+    def render_tool_call_start(self, call_id, tool_kind, name, arguments):
+        self.calls.append(("tool_start", call_id, tool_kind, name, arguments))
+
+    def render_tool_call_end(self, call_id, tool_kind, name, success, error=None,
+                             output=None, metadata=None, diff=None,
+                             truncated=False, exit_code=None):
+        self.calls.append(("tool_end", call_id, name, success, diff, exit_code))
+
+    def post_plan(self, items):
+        self.calls.append(("plan", items))
+
+    def post_message(self, text):
+        self.calls.append(("note", text))
+
+    def prompt_user(self, prompt_text=""):
+        return ""
+
+    def handle_confirmation(self, confirmation):
+        return True
+
+    def shutdown(self):
+        self.calls.append(("shutdown",))
+
+
+def _bare_cli(monkeypatch, events):
+    """A CLI instance with __init__ bypassed; agent + ui stubbed."""
+    cli = CLI.__new__(CLI)
+    cli.ui = RecordingUI()
+    cli._tui_mode = True
+    cli.persistence_manager = types.SimpleNamespace(save_session=lambda s: None)
+    cli.agent = types.SimpleNamespace(
+        session=types.SimpleNamespace(
+            increment_turn=lambda: None,
+            session_id="s-123",
+            created="now",
+            updated="now",
+            turn_count=1,
+            title="",
+            project_id="",
+            project_name="",
+            context_manager=types.SimpleNamespace(
+                get_messages=lambda: [], total_usage=None
+            ),
+        ),
+        run=lambda message: _agen(events),
+    )
+    return cli
+
+
+async def _agen(events):
+    for e in events:
+        yield e
+
+
+@pytest.mark.anyio
+async def test_process_message_forwards_rich_fields(monkeypatch):
+    events = [
+        AgentEvent.plan([{"step": 1, "task": "inspect files", "tool": "list_dir", "input": {}}]),
+        AgentEvent.tool_call_start("call-1", "write_file", {"path": "a.py", "content": "x"}),
+        AgentEvent.tool_call_complete(
+            "call-1",
+            "write_file",
+            types.SimpleNamespace(
+                success=True,
+                error=None,
+                output="wrote file",
+                display_output=None,
+                metadata={"path": "a.py"},
+                diff=None,
+                truncated=False,
+                exit_code=None,
+            ),
+        ),
+        AgentEvent.text_delta("hello "),
+        AgentEvent.text_delta("world"),
+        AgentEvent.text_complete("hello world"),
+    ]
+    cli = _bare_cli(monkeypatch, events)
+    result = await cli._process_message("do a thing")
+
+    assert result == "hello world"
+    calls = cli.ui.calls
+    assert ("plan", [("1", "inspect files  [list_dir]")]) in calls
+    assert ("tool_start", "call-1", "write", "write_file", {"path": "a.py", "content": "x"}) in calls
+    assert ("tool_end", "call-1", "write_file", True, None, None) in calls
+    assert ("begin", None) in calls
+    assert ("delta", "hello ") in calls and ("delta", "world") in calls
+    assert ("end",) in calls
+
+
+@pytest.mark.anyio
+async def test_process_message_end_stream_on_error(monkeypatch):
+    class ExplodingAgent:
+        session = types.SimpleNamespace(increment_turn=lambda: None)
+
+        async def run(self, message):
+            raise RuntimeError("boom")
+            yield  # pragma: no cover
+
+    cli = CLI.__new__(CLI)
+    cli.ui = RecordingUI()
+    cli._tui_mode = True
+    cli.agent = ExplodingAgent()
+
+    result = await cli._process_message("x")
+    assert result is None
+    assert ("note", "agent crashed: boom") in cli.ui.calls
+    assert ("end",) in cli.ui.calls  # finally always closes the stream block
+
+
+def test_tool_kind_inference():
+    assert _tool_kind_for("read_file") == "read"
+    assert _tool_kind_for("edit") == "write"
+    assert _tool_kind_for("shell") == "exec"
+    assert _tool_kind_for("web_search") == "tool"
+
+
+def test_minimal_compat_maps_rich_interface():
+    inner_calls = []
+
+    class InnerModern:
+        def print_welcome(self, user_display=None):
+            inner_calls.append(("welcome", user_display))
+
+        def stream(self, content):
+            inner_calls.append(("stream", content))
+
+        def end_stream(self):
+            inner_calls.append(("end_stream",))
+
+        def render_tool_call_start(self, name, arguments):
+            inner_calls.append(("tcs", name, arguments))
+
+        def render_tool_call_end(self, name, success, error=None):
+            inner_calls.append(("tce", name, success, error))
+
+        def post_message(self, text):
+            inner_calls.append(("note", text))
+
+        def prompt_user(self):
+            return "in"
+
+        def handle_confirmation(self, confirmation):
+            return True
+
+        def shutdown(self):
+            inner_calls.append(("shutdown",))
+
+    ui = _MinimalUICompat(InnerModern())
+    ui.begin_streaming()
+    ui.stream_assistant_delta("x")
+    ui.end_assistance()
+    ui.render_tool_call_start("c1", "read", "read_file", {"path": "p"})
+    ui.render_tool_call_end("c1", "read", "read_file", False, error="nope")
+    ui.post_plan([("1", "t")])
+    ui.post_message("note")
+    assert ui.prompt_user() == "in"
+
+    assert ("stream", "x") in inner_calls
+    assert ("end_stream",) in inner_calls
+    assert ("tcs", "read_file", {"path": "p"}) in inner_calls
+    assert ("tce", "read_file", False, "nope") in inner_calls
+    assert ("note", "note") in inner_calls
