@@ -7,7 +7,6 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "deep-translator>=1.11.4",
-    "duckduckgo-search>=8.1.1",
     "click>=8.3.2",
     "httpx>=0.28.1",
     "openai>=1.0.0",
@@ -21,13 +20,17 @@ dependencies = [
     "fastmcp>=3.2.3",
     "rich>=14.1.0",
     "questionary>=2.1.0",
-    "twine>=7.0.0",
+    "textual>=0.75.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=9.0.3",
     "ruff>=0.12.0",
+]
+publish = [
+    "build>=1.2.0",
+    "twine>=7.0.0",
 ]
 # Optional LLM providers
 anthropic = ["anthropic>=0.30.0"]

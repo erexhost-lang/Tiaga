@@ -4,8 +4,13 @@ import json
 from typing import Any, AsyncGenerator, Dict, List
 from openai import AsyncOpenAI
 
+from tiaga.client.glm_compat import XMLStreamMask, extract_tool_calls_from_text, strip_leaked_blocks
 from tiaga.client.response import StreamEvent, StreamEventType, TextDelta, TokenUsage, ToolCall, ToolCallDelta, parse_tool_call_arguments
 from tiaga.client.providers.base import BaseLLMProvider, ProviderConfig
+
+# Tool outputs above this size flood the context and push reasoning models
+# past their output limit mid-answer.
+_MAX_TOOL_OUTPUT_CHARS = 6000
 
 
 class OpenAIProvider(BaseLLMProvider):
@@ -39,7 +44,12 @@ class OpenAIProvider(BaseLLMProvider):
         ]
 
     def normalize_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Normalize messages to OpenAI format"""
+        """Normalize messages to OpenAI format, sanitized for strict providers.
+
+        Thinking models (GLM...) reject orphan tool results, and re-sending
+        leaked <tool_call> XML in assistant history teaches the model to keep
+        emitting XML instead of native tool calls — so both are cleaned here.
+        """
         normalized: List[Dict[str, Any]] = []
         for message in messages:
             role = message.get("role", "user")
@@ -51,6 +61,13 @@ class OpenAIProvider(BaseLLMProvider):
                 safe_content = ""
             else:
                 safe_content = str(content)
+
+            if role == "assistant":
+                safe_content = strip_leaked_blocks(safe_content)
+                # Drop turns that carry nothing actionable (e.g. a reasoning
+                # model that returned only thinking text).
+                if not safe_content and not message.get("tool_calls"):
+                    continue
 
             item: Dict[str, Any] = {
                 "role": role,
@@ -77,17 +94,47 @@ class OpenAIProvider(BaseLLMProvider):
                     )
                 item["tool_calls"] = tool_calls
 
-            if role == "tool" and message.get("tool_call_id"):
-                item["tool_call_id"] = message["tool_call_id"]
+            if role == "tool":
+                if message.get("tool_call_id"):
+                    item["tool_call_id"] = message["tool_call_id"]
+                else:
+                    continue  # orphan tool result — strict providers reject it
+                if len(item["content"]) > _MAX_TOOL_OUTPUT_CHARS:
+                    head = item["content"][:4000]
+                    tail = item["content"][-1500:]
+                    item["content"] = (
+                        f"{head}\n\n...[output truncated, {len(item['content'])} chars total]...\n\n{tail}"
+                    )
 
             normalized.append(item)
-        return normalized
+
+        # A tool message must directly follow an assistant turn with tool_calls.
+        sanitized: List[Dict[str, Any]] = []
+        for item in normalized:
+            if item["role"] == "tool":
+                prev = sanitized[-1] if sanitized else None
+                if not (prev and prev["role"] == "assistant" and prev.get("tool_calls")):
+                    continue
+            sanitized.append(item)
+
+        # Merge consecutive same-role messages so ChatML format is never broken.
+        merged: List[Dict[str, Any]] = []
+        for item in sanitized:
+            if merged and merged[-1]["role"] == item["role"] and item["role"] in ("user", "system", "assistant"):
+                prev = merged[-1]
+                prev["content"] = (prev.get("content", "") + "\n\n" + item.get("content", "")).strip()
+                if item.get("tool_calls"):
+                    prev["tool_calls"] = (prev.get("tool_calls") or []) + item["tool_calls"]
+            else:
+                merged.append(item)
+        return merged
 
     async def chat_completion(
         self,
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]] | None = None,
         stream: bool = True,
+        tool_choice: str | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Execute chat completion with OpenAI API"""
         if not self.client:
@@ -102,7 +149,7 @@ class OpenAIProvider(BaseLLMProvider):
 
         if tools:
             kwargs["tools"] = self.build_tools(tools)
-            kwargs["tool_choice"] = "auto"
+            kwargs["tool_choice"] = tool_choice or "auto"
 
         # Retry logic
         for attempt in range(3):
@@ -134,6 +181,9 @@ class OpenAIProvider(BaseLLMProvider):
         finish_reason: str | None = None
         usage: TokenUsage | None = None
         tool_calls: Dict[int, Dict[str, Any]] = {}
+        # Swallows <think>/<tool_call> XML that reasoning models leak into
+        # content, even when the markers split across token boundaries.
+        mask = XMLStreamMask()
 
         async for chunk in response:
             if hasattr(chunk, "usage") and chunk.usage:
@@ -153,11 +203,20 @@ class OpenAIProvider(BaseLLMProvider):
             if choice.finish_reason:
                 finish_reason = choice.finish_reason
 
-            if delta.content:
+            reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+            if reasoning:
                 yield StreamEvent(
-                    type=StreamEventType.TEXT_DELTA,
-                    text_delta=TextDelta(content=delta.content),
+                    type=StreamEventType.REASONING_DELTA,
+                    text_delta=TextDelta(content=reasoning),
                 )
+
+            if delta.content:
+                visible = mask.feed(delta.content)
+                if visible:
+                    yield StreamEvent(
+                        type=StreamEventType.TEXT_DELTA,
+                        text_delta=TextDelta(content=visible),
+                    )
 
             if delta.tool_calls:
                 for tc in delta.tool_calls:
@@ -189,13 +248,22 @@ class OpenAIProvider(BaseLLMProvider):
                             ),
                         )
 
+        tail = mask.flush()
+        if tail:
+            yield StreamEvent(
+                type=StreamEventType.TEXT_DELTA,
+                text_delta=TextDelta(content=tail),
+            )
+
         for idx, tc in tool_calls.items():
+            # parse_tool_call_arguments degrades to {"raw_arguments": ...} on
+            # truncated/malformed JSON instead of crashing the stream.
             yield StreamEvent(
                 type=StreamEventType.TOOL_CALL_COMPLETE,
                 tool_call=ToolCall(
                     call_id=tc["id"],
                     name=tc["name"],
-                    arguments=json.loads(tc["arguments"]),
+                    arguments=parse_tool_call_arguments(tc["arguments"]),
                 ),
             )
 
@@ -213,22 +281,32 @@ class OpenAIProvider(BaseLLMProvider):
         choice = response.choices[0]
         message = choice.message
 
-        text_delta = None
-        usage = None
-
-        if message.content:
-            text_delta = TextDelta(message.content)
-
-        tool_calls: List[ToolCall] = []
-        if message.tool_calls:
-            for tc in message.tool_calls:
-                tool_calls.append(
-                    ToolCall(
-                        call_id=tc.id,
-                        name=tc.function.name,
-                        arguments=parse_tool_call_arguments(tc.function.arguments),
-                    )
+        content = message.content or ""
+        # Reasoning models can place the entire answer inside their thinking
+        # block; recover <tool_call> XML from it so nothing is silently lost.
+        reasoning = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
+        cleaned_content = strip_leaked_blocks(content)
+        completed_tool_calls: List[ToolCall] = []
+        for tc in message.tool_calls or []:
+            args = tc.function.arguments if tc.function else ""
+            completed_tool_calls.append(
+                ToolCall(
+                    call_id=tc.id,
+                    name=tc.function.name if tc.function else None,
+                    arguments=parse_tool_call_arguments(args),
                 )
+            )
+        leaked, _, _ = extract_tool_calls_from_text(content)
+        for leaked_call in leaked:
+            completed_tool_calls.append(
+                ToolCall(
+                    call_id=f"leaked-{len(completed_tool_calls)}",
+                    name=leaked_call["name"],
+                    arguments=leaked_call["args"],
+                )
+            )
+
+        usage = None
 
         if response.usage:
             usage = TokenUsage(
@@ -240,8 +318,9 @@ class OpenAIProvider(BaseLLMProvider):
 
         return StreamEvent(
             type=StreamEventType.MESSAGE_COMPLETE,
-            text_delta=text_delta,
+            text_delta=TextDelta(cleaned_content) if cleaned_content else (TextDelta(content) if content else None),
             finished_reason=choice.finish_reason,
+            tool_calls=completed_tool_calls,
             usage=usage,
         )
 

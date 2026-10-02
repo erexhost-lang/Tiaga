@@ -91,7 +91,7 @@ class AnthropicProvider(BaseLLMProvider):
                         "type": "tool_use",
                         "id": call.get("id", ""),
                         "name": function_obj.get("name", ""),
-                        "input": json.loads(args) if args else {},
+                        "input": parse_tool_call_arguments(args),
                     })
                 
                 if isinstance(item["content"], str):
@@ -126,6 +126,7 @@ class AnthropicProvider(BaseLLMProvider):
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]] | None = None,
         stream: bool = True,
+        tool_choice: str | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Execute chat completion with Anthropic API"""
         if not self.client:
@@ -233,7 +234,7 @@ class AnthropicProvider(BaseLLMProvider):
                 tool_call=ToolCall(
                     call_id=tool_data['id'],
                     name=tool_data['name'],
-                    arguments=json.loads(tool_data['input']) if tool_data['input'] else {},
+                    arguments=parse_tool_call_arguments(tool_data['input']),
                 ),
             )
 

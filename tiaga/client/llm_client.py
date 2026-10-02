@@ -68,6 +68,7 @@ class LLM_client:
         message: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         stream: bool = True,
+        tool_choice: str | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Execute a chat completion with automatic provider selection
         
@@ -75,6 +76,7 @@ class LLM_client:
             message: List of message dicts with role, content, etc.
             tools: Optional list of tool definitions
             stream: Whether to stream the response
+            tool_choice: Optional override ("auto", "required", "none")
             
         Yields:
             StreamEvent objects
@@ -94,7 +96,7 @@ class LLM_client:
             tools = None
 
         # Use provider's chat completion
-        async for event in provider.chat_completion(message, tools, stream):
+        async for event in provider.chat_completion(message, tools, stream, tool_choice=tool_choice):
             yield event
 
         

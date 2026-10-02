@@ -4,10 +4,42 @@ import json
 import re
 from typing import Any
 
+from tiaga.client.glm_compat import extract_tool_calls_from_text, strip_leaked_blocks
 from tiaga.client.llm_client import LLM_client
 from tiaga.client.response import StreamEventType
 from tiaga.core.types import PlanStep
 from pydantic import BaseModel, ValidationError
+
+# The plan is requested through a native tool call with tool_choice="required"
+# so thinking models (GLM...) cannot narrate a plan into their reasoning block
+# and return nothing actionable.
+_SUBMIT_PLAN_TOOL = {
+    "name": "submit_plan",
+    "description": "Submit the execution plan for the user's request.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "steps": {
+                "type": "array",
+                "description": (
+                    'Plan steps as [{"step": 1, "task": "...", "tool": "...", "input": {}}]. '
+                    "Use an empty array [] when no tools are needed."
+                ),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "step": {"type": "integer"},
+                        "task": {"type": "string"},
+                        "tool": {"type": "string"},
+                        "input": {"type": "object"},
+                    },
+                    "required": ["task", "tool"],
+                },
+            }
+        },
+        "required": ["steps"],
+    },
+}
 
 
 class Planner:
@@ -110,7 +142,9 @@ User:
 """
 
     def _extract_json_candidate(self, raw_text: str) -> str:
-        text = raw_text.strip()
+        # Think blocks come first in reasoning-model output; their bracket
+        # content must never be mistaken for the plan.
+        text = strip_leaked_blocks(raw_text or "").strip()
         fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, flags=re.IGNORECASE)
         if fenced:
             text = fenced.group(1).strip()
@@ -217,7 +251,7 @@ User:
         validation_errors = None
         for attempt in range(max_retries + 1):
             prompt = self._build_prompt(
-                user_query, 
+                user_query,
                 available_tools,
                 tool_schemas=tool_schemas,
                 validation_errors=validation_errors,
@@ -226,39 +260,65 @@ User:
             )
             raw_text = ""
             error = None
+            submitted_steps: list[dict[str, Any]] | None = None
 
+            # Primary path: force the plan through a native tool call so
+            # thinking models cannot bury it in their reasoning block.
             async for event in self.llm.chat_completion(
                 message=[{"role": "user", "content": prompt}],
-                tools=None,
+                tools=[_SUBMIT_PLAN_TOOL],
                 stream=False,
+                tool_choice="required",
             ):
-                if event.type == StreamEventType.MESSAGE_COMPLETE and event.text_delta:
-                    raw_text = event.text_delta.content or ""
+                if event.type == StreamEventType.MESSAGE_COMPLETE:
+                    for tc in event.tool_calls or []:
+                        if tc.name == "submit_plan":
+                            steps = tc.arguments.get("steps") if isinstance(tc.arguments, dict) else None
+                            if isinstance(steps, list):
+                                submitted_steps = steps
+                    if event.tool_calls:
+                        # Tool-call path: text content is not the plan.
+                        raw_text = ""
+                    elif event.text_delta:
+                        raw_text = event.text_delta.content or ""
                 elif event.type == StreamEventType.ERROR:
                     error = event.error or "Planner failed."
 
             if error:
                 return []
 
-            try:
-                data = json.loads(self._extract_json_candidate(raw_text))
-            except Exception:
-                return []
-            
-            plan = self._normalize_plan(data)
-            
+            # Fallback path: text/JSON extraction (providers without tool
+            # support, or endpoints that rejected the forced tool call).
+            if submitted_steps is None:
+                # GLM sometimes leaks the plan as <tool_call> XML in content.
+                leaked_calls, _, _ = extract_tool_calls_from_text(raw_text)
+                for leaked in leaked_calls:
+                    if leaked["name"] in ("submit_plan", "plan"):
+                        steps = leaked["args"].get("steps")
+                        if isinstance(steps, list):
+                            submitted_steps = steps
+                            break
+            if submitted_steps is None:
+                try:
+                    data = json.loads(self._extract_json_candidate(raw_text))
+                except Exception:
+                    return []
+                submitted_steps = data if isinstance(data, list) else []
+
+            plan = self._normalize_plan(submitted_steps)
+
             # Validate plan if schemas provided
             if schemas_by_name:
                 validation_errors = self.validate_plan(plan, schemas_by_name)
                 if not validation_errors:
                     # Plan is valid, return it
                     return plan
-                
+
                 # If we have validation errors and retries left, try again
                 if attempt < max_retries:
                     continue
-            
+
             # Return plan (either no schemas provided or final attempt)
             return plan
-        
+
         return []

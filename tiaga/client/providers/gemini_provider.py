@@ -93,7 +93,7 @@ class GeminiProvider(BaseLLMProvider):
 
                     tool_calls_list.append({
                         "name": function_obj.get("name", ""),
-                        "args": json.loads(args) if args else {},
+                        "args": parse_tool_call_arguments(args),
                     })
                 
                 parts = [{"text": safe_content}]
@@ -138,6 +138,7 @@ class GeminiProvider(BaseLLMProvider):
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]] | None = None,
         stream: bool = True,
+        tool_choice: str | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Execute chat completion with Gemini API"""
         if not self.model:

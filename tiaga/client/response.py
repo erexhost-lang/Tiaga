@@ -1,8 +1,12 @@
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import json
 from typing import Any
+
+from tiaga.client.glm_compat import clean_markdown_json
+
+
 @dataclass
 class TextDelta():
     content:str
@@ -16,6 +20,9 @@ class StreamEventType(str,Enum):
     TOOL_CALL_START = "tool_call_start"
     TOOL_CALL_DELTA='tool_call_delta'
     TOOL_CALL_COMPLETE = "tool_call_complete"
+    # Thinking models (GLM, DeepSeek-R1, Qwen...) stream reasoning separately
+    # from content. Consumers that don't care can ignore these events.
+    REASONING_DELTA = "reasoning_delta"
 
 @dataclass
 class TokenUsage:
@@ -48,16 +55,27 @@ class StreamEvent:
     error:str|None=None
     finished_reason:str|None = None
     tool_call_delta:ToolCall|None = None
-    tool_call: ToolCall | None = None  
+    tool_call: ToolCall | None = None
+    # All completed tool calls of a non-streaming completion (the streaming
+    # path emits them one by one via TOOL_CALL_COMPLETE).
+    tool_calls: list[ToolCall] = field(default_factory=list)
     usage:TokenUsage|None = None
+
 def parse_tool_call_arguments(args:str)->dict[str,Any]:
+    """Parses tool-call arguments, tolerating markdown fences and truncation.
+
+    Truncated or malformed JSON (output-token-limit cut-offs are common with
+    thinking models) degrades to {"raw_arguments": ...} instead of raising —
+    a crash here used to kill the whole stream.
+    """
     if not args:
         return {}
-    else:
-        try:
-            return json.loads(args)
-        except json.JSONDecodeError as e:
-            return {"raw_arguments":args}
+    cleaned = clean_markdown_json(args) if isinstance(args, str) else args
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {"value": parsed}
+    except json.JSONDecodeError:
+        return {"raw_arguments": args}
 @dataclass
 class ToolResultMessage:
     tool_call_id :str

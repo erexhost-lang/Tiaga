@@ -63,6 +63,7 @@ class BaseLLMProvider(ABC):
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]] | None = None,
         stream: bool = True,
+        tool_choice: str | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Execute a chat completion request
         
@@ -70,6 +71,9 @@ class BaseLLMProvider(ABC):
             messages: Normalized messages
             tools: Optional tools for this request
             stream: Whether to stream the response
+            tool_choice: Optional override ("auto", "required", "none") —
+                "required" forces the model to emit a native tool call, which
+                reasoning models need when they would otherwise narrate.
             
         Yields:
             StreamEvent objects
