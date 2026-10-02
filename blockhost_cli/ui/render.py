@@ -79,6 +79,26 @@ def _extract_read_file_code(text: str) -> tuple[int, str] | None:
     return start_line, "\n".join(code_lines)
 
 
+async def _with_app_context(app: Any, coro: Any) -> Any:
+    """Run a coroutine with Textual's active_app/active_message_pump context set.
+
+    Coroutines scheduled onto the app loop from another thread
+    (run_coroutine_threadsafe) start with a fresh context that has no
+    active_app — composing screens that use context-manager containers
+    (`with Vertical(...)`) then crashes with NoActiveAppError. Setting the
+    context vars here makes cross-thread calls behave like in-loop code.
+    """
+    from textual._context import active_app, active_message_pump
+
+    token_app = active_app.set(app)
+    token_pump = active_message_pump.set(app)
+    try:
+        return await coro
+    finally:
+        active_app.reset(token_app)
+        active_message_pump.reset(token_pump)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # TUI
 # ─────────────────────────────────────────────────────────────────────────────
@@ -147,7 +167,9 @@ class TUI:
             return None
 
         try:
-            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            future = asyncio.run_coroutine_threadsafe(
+                _with_app_context(self._app, coro), loop
+            )
             return future.result(timeout=timeout)
         except Exception:
             return None
