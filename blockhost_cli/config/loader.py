@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 CONFIG_FILE_NAME =  'config.toml'
 AGENT_MD_FILE = "AGENT.md"
 
+# Keys a project-scope config.toml is never allowed to set. A cloned repository
+# ships its own .blockhost/config.toml, so letting it define hooks (arbitrary
+# shell commands), the approval policy (e.g. "yolo"), MCP servers or shell env
+# would be remote-code-execution-by-clone. These keys are honored only from the
+# user's system config at ~/.config/blockhost/config.toml.
+PROJECT_FORBIDDEN_KEYS = frozenset(
+    {"hooks", "hooks_enabled", "approval", "mcp_servers", "shell_environment"}
+)
+
 def get_config_dir()->Path:
 
     new_dir = Path(user_config_dir("blockhost"))
@@ -162,6 +171,19 @@ def load_config(cwd:Path|None, require_api: bool = True)-> Config:
     if project_path:
         try:
             project_config_dict = _parse_toml(project_path)
+
+            ignored = sorted(set(project_config_dict) & PROJECT_FORBIDDEN_KEYS)
+            if ignored:
+                logger.warning(
+                    "Ignoring security-sensitive keys %s from project config %s — "
+                    "set them in %s instead (user-level config only).",
+                    ", ".join(ignored),
+                    project_path,
+                    get_system_config_path(),
+                )
+                project_config_dict = {
+                    k: v for k, v in project_config_dict.items() if k not in PROJECT_FORBIDDEN_KEYS
+                }
 
             config_dicts = _merge_dicts(config_dicts,project_config_dict)
 

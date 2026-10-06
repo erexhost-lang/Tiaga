@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from blockhost_cli.agent.agent import Agent, AgentEventType
+from blockhost_cli import __version__
 from blockhost_cli.agent.persistence import PersistenceManager, SessionSnapshot
 from blockhost_cli.agent.session import Session
 from blockhost_cli.cloud.auto_healer import AutoHealer
@@ -33,6 +34,7 @@ from blockhost_cli.cloud.config import (
 from blockhost_cli.cloud.detector import detect_framework
 from blockhost_cli.cloud.dev_server import run_dev
 from blockhost_cli.cloud.wizard import CUSTOM_STYLE, ensure_authenticated, prompt_project_setup, prompt_resume_session
+from blockhost_cli.update_check import maybe_notify_update
 from blockhost_cli.config.config import ApprovalPolicy, Config
 from blockhost_cli.config.loader import load_config, update_config
 from blockhost_cli.tracing.trace import Trace
@@ -752,6 +754,7 @@ class CLI:
 @click.option("--resume", "-r", "resume_flag", is_flag=True, default=False, help="Interactively select and resume a past session")
 @click.option("--tui", "tui_mode", type=click.Choice(["auto", "textual", "minimal"]), default="auto",
               help="Interface mode: textual TUI (default on a TTY) or plain minimal output")
+@click.version_option(version=__version__, prog_name="bh")
 @click.pass_context
 def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False, tui_mode: str = "auto"):
     """Blockhost — AI coding assistant and Cloud Platform CLI."""
@@ -759,6 +762,8 @@ def main(ctx: click.Context, cwd: Path | None = None, resume_flag: bool = False,
     ctx.obj["tui_mode"] = tui_mode
     if cwd:
         ctx.obj["cwd"] = cwd.resolve()
+
+    maybe_notify_update(Console())
 
     if ctx.invoked_subcommand:
         return

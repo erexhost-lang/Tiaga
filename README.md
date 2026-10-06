@@ -20,8 +20,11 @@
 ## 📦 Installation
 
 ```bash
-# From PyPI (recommended, once published)
+# From PyPI (recommended)
 pipx install blockhost-cli
+
+# Upgrade
+pipx upgrade blockhost-cli
 
 # Or from source
 git clone https://github.com/seems/blockhost-cli.git
@@ -31,8 +34,12 @@ uv pip install -e .
 
 Verify installation:
 ```bash
+bh --version
 bh --help
 ```
+
+The CLI checks PyPI at most once a day and prints a one-line notice when a
+newer release is available (disable with `BLOCKHOST_SKIP_UPDATE_CHECK=1`).
 
 ---
 

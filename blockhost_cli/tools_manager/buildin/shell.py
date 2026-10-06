@@ -13,8 +13,11 @@ from blockhost_cli.tools_manager.base import Tool, Tool_kind, ToolConfirmation, 
 
 
 BLOCKED_PATTERNS = [
-    # File destruction
-    r'\brm\s+-r[fF]?\b',
+    # File destruction (any rm carrying a recursive flag: -r, -rf, -fr, -R,
+    # --recursive — the blocklist is a UX guard, the approval gate is the
+    # real boundary, but it should not be trivially flagged-around)
+    r'\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\b',
+    r'\brm\s+--recursive\b',
     r'\bunlink\b',
     r'\bshred\b',
     r'\bwipe\b',

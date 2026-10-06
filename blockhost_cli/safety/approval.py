@@ -126,4 +126,6 @@ class ApprovalManager:
     def request_confirmation(self, confirmation: ToolConfirmation) -> bool:
         if self.confirmation_callback:
             return self.confirmation_callback(confirmation)
-        return True
+        # No UI callback wired: deny instead of silently approving. A headless
+        # or mis-wired run must not auto-confirm destructive actions.
+        return False

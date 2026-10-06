@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 import httpx
 
+from blockhost_cli import __version__
+
 
 class CloudClientError(Exception):
     def __init__(self, message: str, status_code: int | None = None, response_text: str | None = None):
@@ -22,7 +24,7 @@ class CloudClient:
         self.timeout = timeout
 
     def _get_headers(self) -> dict[str, str]:
-        headers = {"User-Agent": "BlockhostCLI/1.1.0"}
+        headers = {"User-Agent": f"BlockhostCLI/{__version__}"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
@@ -135,9 +137,9 @@ class CloudClient:
             raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
 
     def list_projects(self) -> list[dict[str, Any]]:
-        url = f"{self.api_url}/api/projects/"
+        url = f"{self.api_url}/api/projects"
         try:
-            with httpx.Client(timeout=self.timeout, headers=self._get_headers()) as client:
+            with httpx.Client(timeout=self.timeout, follow_redirects=True, headers=self._get_headers()) as client:
                 resp = client.get(url)
                 if resp.status_code == 200:
                     return resp.json()
@@ -149,9 +151,9 @@ class CloudClient:
             raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
 
     def create_project(self, name: str, description: str = "") -> dict[str, Any]:
-        url = f"{self.api_url}/api/projects/"
+        url = f"{self.api_url}/api/projects"
         try:
-            with httpx.Client(timeout=self.timeout, headers=self._get_headers()) as client:
+            with httpx.Client(timeout=self.timeout, follow_redirects=True, headers=self._get_headers()) as client:
                 resp = client.post(url, json={"name": name, "description": description})
                 if resp.status_code in (200, 201):
                     return resp.json()

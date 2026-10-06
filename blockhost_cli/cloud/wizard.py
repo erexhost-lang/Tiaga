@@ -8,7 +8,15 @@ import questionary
 from rich.console import Console
 
 from blockhost_cli.cloud.client import CloudClient, CloudClientError
-from blockhost_cli.cloud.config import AuthState, LinkedProject, get_default_api_url, load_auth, save_auth, save_linked_project
+from blockhost_cli.cloud.config import (
+    AuthState,
+    LinkedProject,
+    clear_auth,
+    get_default_api_url,
+    load_auth,
+    save_auth,
+    save_linked_project,
+)
 from blockhost_cli.cloud.detector import detect_framework
 
 console = Console()
@@ -37,24 +45,42 @@ def ensure_authenticated(api_url: str | None = None) -> AuthState:
             auth.email = profile.get("email", auth.email)
             auth.api_url = target_api
             return auth
-        except Exception:
-            # Access token expired or invalid — try the stored refresh token
-            # (the server rotates it on use) before forcing full re-login.
-            if auth.refresh_token:
-                try:
-                    refreshed = client.refresh(auth.refresh_token)
-                    auth.access_token = refreshed.get("access_token") or auth.access_token
-                    auth.refresh_token = refreshed.get("refresh_token") or auth.refresh_token
-                    profile = client.get_me()
-                    auth.name = profile.get("name") or profile.get("nickname") or auth.name
-                    auth.email = profile.get("email", auth.email)
-                    auth.api_url = target_api
-                    save_auth(auth.access_token, auth.email, auth.name, target_api, auth.refresh_token)
-                    return auth
-                except Exception:
-                    pass
-            # No refresh token or refresh failed — proceed to login prompt
-            pass
+        except CloudClientError as err:
+            if err.status_code is None:
+                # Transport failure (offline) — the stored tokens are still
+                # fine and a login prompt can't succeed either.
+                console.print(
+                    f"[yellow]! Cannot reach {target_api}. Check your connection and try again.[/yellow]"
+                )
+                raise SystemExit(1) from err
+            if err.status_code in (401, 403):
+                # Access token expired or revoked — try the stored refresh
+                # token (the server rotates it on use) before forcing re-login.
+                if auth.refresh_token:
+                    try:
+                        refreshed = client.refresh(auth.refresh_token)
+                        auth.access_token = refreshed.get("access_token") or auth.access_token
+                        auth.refresh_token = refreshed.get("refresh_token") or auth.refresh_token
+                        profile = client.get_me()
+                        auth.name = profile.get("name") or profile.get("nickname") or auth.name
+                        auth.email = profile.get("email", auth.email)
+                        auth.api_url = target_api
+                        save_auth(auth.access_token, auth.email, auth.name, target_api, auth.refresh_token)
+                        return auth
+                    except CloudClientError as refresh_err:
+                        if refresh_err.status_code in (401, 403):
+                            # Refresh token revoked as well — drop the stale
+                            # credentials so the next login starts clean.
+                            clear_auth()
+                            auth = None
+                else:
+                    clear_auth()
+                    auth = None
+                if auth is None:
+                    console.print(
+                        "[yellow]! Your stored login is no longer valid. Please sign in again.[/yellow]"
+                    )
+            # Other HTTP errors (5xx etc.): fall through to the login prompt.
 
     console.print("\n[bold cyan]▲ Blockhost CLI[/bold cyan] [dim]• Blockhost Cloud Platform[/dim]")
     console.print("[yellow]! No active login found. Please sign in to your Blockhost account:[/yellow]\n")

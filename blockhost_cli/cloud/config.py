@@ -147,7 +147,15 @@ def save_auth(
     }
     if refresh_token:
         payload["refresh_token"] = refresh_token
-    AUTH_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    # Write with 0600 from creation — never a default-umask window on a file
+    # holding the user's session token.
+    fd = os.open(AUTH_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(payload, indent=2))
+    except Exception:
+        AUTH_FILE.unlink(missing_ok=True)
+        raise
     os.chmod(AUTH_FILE, 0o600)
 
 
