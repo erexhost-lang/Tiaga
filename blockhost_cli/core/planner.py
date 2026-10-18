@@ -117,6 +117,16 @@ class Planner:
                 history_lines.append(f"{role}: {text}")
             if history_lines:
                 history_section = "\n\nRecent conversation history:\n" + "\n".join(history_lines) + "\n"
+
+        ui_blueprint_guidance = ""
+        ui_keywords = ("dashboard", "landing", "pricing", "table", "component", "frontend", "ui", "screen", "login", "page")
+        if any(k in user_query.lower() for k in ui_keywords):
+            ui_blueprint_guidance = (
+                "\n\nUI Blueprint Strategy:\n"
+                "- When building UI screens, apply the Anti-Frankenstein standard: "
+                "decompose into Layout Shell, verified component skeletons (using semantic CSS tokens: bg-card, border-border, text-foreground), "
+                "and Main composition file.\n"
+            )
         
         return f"""
 You are a planning engine for an agent runtime.
@@ -135,7 +145,7 @@ Rules:
 - Never invent placeholder arguments like '{{{{last_response}}}}' or fake URLs
 - Keep 2 to 5 steps
 - Keep each task short
-- No explanations, no markdown{schemas_section}{error_feedback}{project_section}{history_section}
+- No explanations, no markdown{schemas_section}{error_feedback}{project_section}{history_section}{ui_blueprint_guidance}
 
 User:
 {user_query}

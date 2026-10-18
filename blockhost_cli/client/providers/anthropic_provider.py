@@ -2,7 +2,10 @@
 
 import json
 from typing import Any, AsyncGenerator, Dict, List
-import anthropic
+try:
+    import anthropic
+except ImportError:  # pragma: no cover
+    anthropic = None  # type: ignore
 
 from blockhost_cli.client.response import StreamEvent, StreamEventType, TextDelta, TokenUsage, ToolCall, ToolCallDelta, parse_tool_call_arguments
 from blockhost_cli.client.providers.base import BaseLLMProvider, ProviderConfig
@@ -13,6 +16,8 @@ class AnthropicProvider(BaseLLMProvider):
 
     async def initialize(self) -> None:
         """Initialize Anthropic async client"""
+        if anthropic is None:
+            raise ImportError("The 'anthropic' package is required for AnthropicProvider.")
         self.client = anthropic.AsyncAnthropic(
             api_key=self.config.api_key,
         )
@@ -72,6 +77,17 @@ class AnthropicProvider(BaseLLMProvider):
                 safe_content = ""
             else:
                 safe_content = str(content)
+
+            if role == "tool":
+                normalized.append({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": message.get("tool_call_id", ""),
+                        "content": safe_content,
+                    }],
+                })
+                continue
 
             item: Dict[str, Any] = {
                 "role": role,
@@ -174,26 +190,69 @@ class AnthropicProvider(BaseLLMProvider):
     ) -> AsyncGenerator[StreamEvent, None]:
         """Handle streaming response from Anthropic"""
         usage: TokenUsage | None = None
+        input_tokens: int = 0
+        output_tokens: int = 0
         stop_reason: str | None = None
         tool_calls: Dict[str, Dict[str, Any]] = {}
+        index_to_tool_id: Dict[Any, str] = {}
+        active_tool_id: str | None = None
 
-        with self.client.messages.stream(**kwargs) as stream:
+        async with self.client.messages.stream(**kwargs) as stream:
             async for event in stream:
                 # Handle different event types
                 if hasattr(event, 'type'):
                     event_type = event.type
-                    
-                    # Text events
-                    if event_type == 'content_block_delta':
+
+                    if event_type == 'message_start':
+                        if hasattr(event, 'message') and event.message is not None:
+                            msg = event.message
+                            if hasattr(msg, 'usage') and msg.usage is not None:
+                                input_tokens = getattr(msg.usage, 'input_tokens', 0) or input_tokens
+                                output_tokens = getattr(msg.usage, 'output_tokens', 0) or output_tokens
+                                usage = TokenUsage(
+                                    prompt_tokens=input_tokens,
+                                    completion_tokens=output_tokens,
+                                    total_tokens=input_tokens + output_tokens,
+                                )
+
+                    elif event_type == 'message_delta':
+                        if hasattr(event, 'usage') and event.usage is not None:
+                            in_tok = getattr(event.usage, 'input_tokens', None)
+                            out_tok = getattr(event.usage, 'output_tokens', None)
+                            if in_tok is not None:
+                                input_tokens = in_tok
+                            if out_tok is not None:
+                                output_tokens = out_tok
+                            usage = TokenUsage(
+                                prompt_tokens=input_tokens,
+                                completion_tokens=output_tokens,
+                                total_tokens=input_tokens + output_tokens,
+                            )
+                        if hasattr(event, 'delta') and event.delta is not None:
+                            sr = getattr(event.delta, 'stop_reason', None)
+                            if sr:
+                                stop_reason = sr
+
+                    # Text and tool input delta events
+                    elif event_type == 'content_block_delta':
                         if hasattr(event, 'delta'):
                             delta = event.delta
-                            if hasattr(delta, 'type') and delta.type == 'text_delta':
+                            delta_type = getattr(delta, 'type', None)
+                            if delta_type == 'text_delta':
                                 if hasattr(delta, 'text'):
                                     yield StreamEvent(
                                         type=StreamEventType.TEXT_DELTA,
                                         text_delta=TextDelta(content=delta.text),
                                     )
-                    
+                            elif delta_type == 'input_json_delta':
+                                partial = getattr(delta, 'partial_json', '') or ''
+                                idx = getattr(event, 'index', None)
+                                target_id = index_to_tool_id.get(idx) if idx is not None else None
+                                if not target_id:
+                                    target_id = active_tool_id
+                                if target_id and target_id in tool_calls:
+                                    tool_calls[target_id]['input'] += partial
+
                     # Tool use events
                     elif event_type == 'content_block_start':
                         if hasattr(event, 'content_block'):
@@ -206,6 +265,9 @@ class AnthropicProvider(BaseLLMProvider):
                                     'name': tool_name,
                                     'input': '',
                                 }
+                                active_tool_id = tool_id
+                                if hasattr(event, 'index') and event.index is not None:
+                                    index_to_tool_id[event.index] = tool_id
                                 yield StreamEvent(
                                     type=StreamEventType.TOOL_CALL_START,
                                     tool_call_delta=ToolCallDelta(
@@ -213,18 +275,20 @@ class AnthropicProvider(BaseLLMProvider):
                                         name=tool_name,
                                     ),
                                 )
-                    
+
                     # Message completion
                     elif event_type == 'message_stop':
-                        if hasattr(event, 'message'):
+                        if hasattr(event, 'message') and event.message is not None:
                             msg = event.message
-                            if hasattr(msg, 'usage'):
+                            if hasattr(msg, 'usage') and msg.usage is not None:
+                                input_tokens = getattr(msg.usage, 'input_tokens', input_tokens) or input_tokens
+                                output_tokens = getattr(msg.usage, 'output_tokens', output_tokens) or output_tokens
                                 usage = TokenUsage(
-                                    prompt_tokens=msg.usage.input_tokens,
-                                    completion_tokens=msg.usage.output_tokens,
-                                    total_tokens=msg.usage.input_tokens + msg.usage.output_tokens,
+                                    prompt_tokens=input_tokens,
+                                    completion_tokens=output_tokens,
+                                    total_tokens=input_tokens + output_tokens,
                                 )
-                            if hasattr(msg, 'stop_reason'):
+                            if hasattr(msg, 'stop_reason') and msg.stop_reason:
                                 stop_reason = msg.stop_reason
 
         # Finalize tool calls
@@ -267,7 +331,7 @@ class AnthropicProvider(BaseLLMProvider):
         
         # Extract usage
         usage = None
-        if hasattr(response, 'usage'):
+        if hasattr(response, 'usage') and response.usage is not None:
             usage = TokenUsage(
                 prompt_tokens=response.usage.input_tokens,
                 completion_tokens=response.usage.output_tokens,
@@ -277,6 +341,7 @@ class AnthropicProvider(BaseLLMProvider):
         return StreamEvent(
             type=StreamEventType.MESSAGE_COMPLETE,
             text_delta=TextDelta(text_content) if text_content else None,
+            tool_calls=tool_calls,
             finished_reason=getattr(response, 'stop_reason', None),
             usage=usage,
         )

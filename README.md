@@ -1,33 +1,73 @@
-# ⚡ Blockhost CLI
+# ⚡ Blockhost CLI (`bh`)
 
-> **Blockhost Studio, in your terminal — and the deployment CLI for Blockhost Cloud.**  
-> *Vibe-code in Studio, hack locally with `bh`, and ship instantly to production.*
+> **The Terminal AI Pair Programmer & Cloud Deployment Engine for the Blockhost Ecosystem.**  
+> *Vibe-code in Studio, hack locally with `bh`, and ship directly to Blockhost Cloud with a single command.*
 
 ---
 
-## 🌟 Overview
+## 🌐 The Blockhost Ecosystem
 
-**Blockhost CLI** (command: `bh`) is a developer-first terminal AI pair programmer and the official CLI for Blockhost Cloud. It ships with a full-screen [Textual](https://textual.textualize.io/) interface — streamed assistant output, inline tool-call blocks, and diff-before-approval file edits — with a plain output mode (`--tui minimal`) for piped/CI use. Blockhost CLI bridges the gap between AI code synthesis and cloud deployments:
+Blockhost CLI (`bh`) is the developer's terminal interface to the unified **Blockhost Ecosystem**:
 
-- 🤖 **Interactive AI Assistant**: Powered by local or cloud LLMs (GLM, Claude, GPT, Groq, Ollama) with tool execution (file editing, terminal commands, web search, MCP).
-- 🔐 **Unified Authentication**: One **Blockhost** account works across Blockhost Studio, Blockhost Cloud, and the CLI, with built-in 6-digit email OTP verification. `bh whoami` shows your account and remaining platform credits.
-- ⚡ **Zero-Config Dev Server**: `bh dev` runs with automatic reload, file watching, and intelligent port collision detection.
-- 🚀 **Instant Cloud Deployments**: `bh deploy` packages your project and deploys to Blockhost PaaS with auto-provisioned Let's Encrypt SSL via Caddy.
-- 📜 **Contextual Persistence**: Project-scoped conversation history in SQLite with session resumption (`bh resume`).
+```
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                           CENTRAL IDENTITY & WALLET                               │
+│         Argon2id SSO • 6-Digit Email OTP • RS256/HMAC JWT • Platform Credits      │
+└────────────────────────────────────────┬──────────────────────────────────────────┘
+                                         │
+        ┌────────────────────────────────┼────────────────────────────────┐
+        ▼                                ▼                                ▼
+┌──────────────────────┐      ┌──────────────────────┐      ┌──────────────────────┐
+│   BLOCKHOST STUDIO   │      │    BLOCKHOST CLI     │      │   BLOCKHOST CLOUD    │
+│  (AI Vibe-Coding IDE)│      │  (Terminal AI & Dev) │      │  (Core PaaS Engine)  │
+│                      │      │                      │      │                      │
+│ • Natural Language UI│◄────►│ • Terminal AI (`bh`) │◄────►│ • Dynamic Ingress    │
+│ • Docker Sandboxes   │ sync │ • Local Dev Server   │ push │ • Blue/Green Deploys │
+│ • Live Web Preview   │`pull`│ • 1-Command Deploy   │`dep` │ • Managed Databases  │
+│ • 1-Click Publishing │      │ • Context Memory     │      │ • Rate-Limit Guards  │
+└──────────────────────┘      └──────────────────────┘      └──────────┬───────────┘
+                                                                       │
+                                                                       ▼
+                                                            ┌──────────────────────┐
+                                                            │ BLOCKHOST CLOUD VPS  │
+                                                            │ (Dedicated Compute)  │
+                                                            │                      │
+                                                            │ • Bare-Metal / VPS   │
+                                                            │ • Automated SSH/UFW  │
+                                                            │ • In-VM Metrics Agent│
+                                                            │ • Abuse Mitigation   │
+                                                            └──────────────────────┘
+```
+
+### The 4 Ecosystem Pillars:
+1. **[Blockhost PaaS](file:///home/seems/blockhost)**: The central compute engine, blue/green container runner, Caddy reverse proxy, and PostgreSQL/Redis database cluster.
+2. **[Blockhost CLI (`bh`)](file:///home/seems/Tiaga)** *(this repository)*: The hacker's terminal tool for local refinement, AI assistance, offline hacking, and deployment triggering.
+3. **[Blockhost Studio](file:///home/seems/trivia)**: The web-based visual canvas for rapid AI vibe-coding and instant browser sandboxing.
+4. **[Blockhost Cloud VPS](file:///home/seems/blockhost-vps)**: Dedicated raw compute, automated SSH hardening, and in-VM monitoring for mission-critical deployments.
+
+---
+
+## 🌟 What is Blockhost CLI?
+
+**Blockhost CLI** (command: `bh` or `blockhost`) bridges the gap between terminal AI coding and live cloud deployments. It features a full-screen [Textual](https://textual.textualize.io/) terminal user interface (TUI) with streaming assistant responses, inline diff reviews, syntax highlighting, and an automated cloud deployment pipeline:
+
+- 🤖 **Multi-Provider AI Pair Programmer**: Native support for **GLM, Claude, GPT-4o, Groq, Ollama, NVIDIA NIM, and local vLLM**.
+- 🔐 **Unified SSO & OTP**: Sign in once with `bh login` using your Blockhost account (Argon2id + 6-digit email OTP).
+- 🔄 **Studio Workspace Sync**: `bh pull <project-id>` syncs your Blockhost Studio visual code down to your local directory.
+- ⚡ **Zero-Config Dev Server**: `bh dev` provides instant hot-reloading with intelligent port collision handling.
+- 🚀 **1-Command Cloud Deploy**: `bh deploy` packages your local repository, ships it to Blockhost PaaS, and outputs an auto-SSL HTTPS URL.
+- 🛡️ **Built-in Rate-Limit & Cooldown Awareness**: Respects the platform's 2-minute build cooldown and reports exact countdowns if triggered.
 
 ---
 
 ## 📦 Installation
 
 ```bash
-# From PyPI (recommended)
+# Recommended via pipx
 pipx install blockhost-cli
 
-# Upgrade
-pipx upgrade blockhost-cli
-
-# Or from source
-git clone https://github.com/seems/blockhost-cli.git
+# Or install from source
+git clone https://github.com/seems/Tiaga.git blockhost-cli
 cd blockhost-cli
 uv pip install -e .
 ```
@@ -38,152 +78,98 @@ bh --version
 bh --help
 ```
 
-The CLI checks PyPI at most once a day and prints a one-line notice when a
-newer release is available (disable with `BLOCKHOST_SKIP_UPDATE_CHECK=1`).
-
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick Start Guide
 
 ### 1. Authenticate with Your Cloud Account
 ```bash
 bh login
 ```
-If your email is not yet verified, the CLI will automatically prompt you for your 6-digit verification code:
+If your account requires verification, the CLI interactively prompts for your 6-digit email code:
 ```text
 ▲ Blockhost CLI • Blockhost Cloud Platform
-! No active login found. Please sign in to your Blockhost account:
-
 ? Email: developer@example.com
 ? Password: ••••••••••••
-
 ! Email Verification Required
 A 6-digit verification code has been sent to developer@example.com.
-
 ? Enter 6-digit verification code: 554952
 ✔ Logged in as Developer <developer@example.com>
 ```
 
-Check your identity anytime:
+Check your identity and wallet balance anytime:
 ```bash
 bh whoami
 ```
 
-### 2. Start Chatting with AI
+### 2. Start Interactive AI Coding
 ```bash
 bh
 ```
-```text
-╭──────────────────────────────────────────────────────────────────────────────╮
-│         BLOCKHOST  •  glm-5.3-flash  •  developer@example.com              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-❯ create a FastAPI endpoint that parses markdown and returns HTML
+Or run a one-shot terminal command:
+```bash
+bh "Create a FastAPI app with JWT authentication and Dockerfile"
 ```
 
-Or pass a one-shot instruction:
+### 3. Sync from Studio & Ship to Cloud
 ```bash
-bh "add CORS middleware to main.py"
+# Pull an app you prototyped in Blockhost Studio:
+bh pull <project-id>
+
+# Run it locally:
+bh dev
+
+# Deploy live to Blockhost PaaS:
+bh deploy
 ```
 
 ---
 
-## 🛠️ CLI Reference
+## 🛠️ Command Reference
 
 ### 🤖 AI Coding & Sessions
 | Command | Description |
 | :--- | :--- |
-| `bh` | Launch the interactive coding assistant (enforces login). |
-| `bh chat [PROMPT]` | Chat or run a single instruction. |
-| `bh resume [SESSION_ID]` | Interactively pick and resume past conversations filtered by linked project. |
+| `bh` | Launch the interactive terminal coding assistant. |
+| `bh chat [PROMPT]` | Execute a single instruction or conversation turn. |
+| `bh resume [ID]` | Interactively pick and resume past sessions filtered by project. |
 
-#### In-Chat Slash Commands
-- `/exit`, `/quit` — Exit chat session.
-- `/clear` — Clear terminal screen.
-- `/new` — Start a fresh conversation session.
-- `/resume` — Fuzzy pick a previous conversation.
+#### In-Chat Slash Commands & Shortcuts
 - `/model [NAME]` — View or switch the active LLM.
-- `/config` — Inspect current configuration.
+- `ctrl+m` (or `/provider`) — Quick-connect providers (NVIDIA, Zhipu GLM, OpenAI, Anthropic, Ollama).
+- `/sessions` — List saved conversation sessions.
+- `/clear` — Clear terminal screen.
+- `ctrl+p` — Open command palette.
+- `ctrl+v` — Paste from system clipboard.
+- `ctrl+c` (twice) or `ctrl+q` — Safely exit.
 
 ---
 
-### ☁️ Cloud & Ecosystem Commands
-
+### ☁️ Cloud & Platform Operations
 | Command | Description |
 | :--- | :--- |
-| `bh login` | Sign in with your Blockhost credentials (supports inline OTP verification). |
-| `bh logout` | Sign out and clear stored credentials (`~/.config/blockhost/auth.json`). |
-| `bh whoami` | Show authenticated user, email, and connected API endpoint. |
-| `bh projects` (or `bh ls`) | List all your projects deployed on Blockhost Cloud. |
-| `bh link` | Interactively link the current local directory to a cloud project. |
-| `bh unlink` | Disconnect the current directory from its cloud project. |
-| `bh pull` | Pull files from your Blockhost Studio workspace into your local workspace. |
-| `bh dev` | Start the local hot-reloading dev server with port collision detection. |
-| `bh deploy` | Bundle and deploy your application directly to Blockhost PaaS. |
-| `bh logs` | Stream live runtime logs from Blockhost containers. |
+| `bh login` | Sign in with email, password, and 6-digit OTP verification. |
+| `bh logout` | Sign out and clear cached credentials. |
+| `bh whoami` | Show active account, connected PaaS API, and credit balance. |
+| `bh projects` (`bh ls`) | List all projects belonging to your account. |
+| `bh pull [ID]` | Download and unpack a Blockhost Studio workspace locally. |
+| `bh link` / `bh unlink` | Associate or dissociate the current folder with a cloud app. |
+| `bh dev` | Start local hot-reload dev server with collision handling. |
+| `bh deploy` | Bundle workspace and deploy to Blockhost PaaS with auto-TLS. |
+| `bh logs` | Stream live runtime logs from your cloud container. |
 
 ---
 
-## 🏗️ Ecosystem Architecture
+## ⚙️ Configuration & Files
 
-Blockhost CLI operates as the terminal client within a unified 3-tier ecosystem:
-
-```
-┌────────────────────────────────────────────────────────┐
-│              UNIFIED POSTGRESQL / USERS DB             │
-│ id, email, auth_hash, nickname, email_verified_at, ... │
-└───────────────────────────▲────────────────────────────┘
-                            │
-              ┌─────────────┴─────────────┐
-              ▼                           ▼
- ┌───────────────────────────┐ ┌───────────────────────────┐
- │     BLOCKHOST STUDIO      │ │      BLOCKHOST CLOUD      │
- │  • AI Code Generation     │ │  • Bare-Metal & Cloud VMs │
- │  • Workspaces & Sync      │ │  • Caddy Auto-SSL Routing │
- │  • 6-digit Email OTP Auth │ │  • Container Hypervisor   │
- └─────────────▲─────────────┘ └─────────────▲─────────────┘
-               │                             │
-               │        Blockhost CLI        │
-               └──────────────┬──────────────┘
-                              │
-                    ┌─────────▼─────────┐
-                    │    LOCAL SYSTEM   │
-                    │ ~/.config/        │
-                    │ blockhost/…       │
-                    └───────────────────┘
-```
-
-1. **Blockhost Studio**: The visual canvas for vibe-coding and rapid prototyping.
-2. **Blockhost CLI**: The hacker's terminal tool for local refinement, debugging, and terminal automation.
-3. **Blockhost Cloud**: The compute engine that runs the containers, custom domains, and managed databases.
-
----
-
-## ⚙️ Configuration
-
-Blockhost CLI stores state in standard user configuration directories:
 - **Credentials**: `~/.config/blockhost/auth.json`
 - **Session History**: `~/.config/blockhost/sessions.db` (SQLite)
-- **Local Project Link**: `.blockhost/project.json` (inside linked project roots; legacy `.tiaga/` is still read)
-
-### Environment Variables
-- `TRIVIA_API_URL` / `BLOCKHOST_API_URL` — Blockhost Cloud control plane (default: `https://blockhost.io`).
-- `OPENAI_API_KEY` / `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` — API keys for local inference fallback.
-
-### Interface Modes
-- `auto` (default) — full-screen Textual TUI when attached to a terminal, plain output otherwise.
-- `--tui textual` — force the TUI; `--tui minimal` — force plain, scrollback-friendly output (CI/pipes).
-
-### In the TUI
-- Type `/` for the **command palette** (filter with typing, ↑/↓ to move, Enter to run; `ctrl+p` focuses it).
-- `/model` opens the **model switcher** for your current provider — presets with descriptions, or type your own.
-- `ctrl+m` (or `/provider`) opens **Connect a provider** — search NVIDIA NIM / Zhipu GLM / OpenAI / Anthropic / Groq / Ollama / LM Studio / vLLM / custom. Base URLs are set automatically from the preset (editable for custom endpoints), and the API key is only asked when you don't already have a compatible one. Paste with `ctrl+v`.
-- The **status line** under the prompt shows the active model and provider at all times.
-- `/sessions` lists saved sessions by title (latest at the bottom, current one marked); bare `/resume` opens an **in-TUI session picker** (↑/↓ + Enter), and `/resume <short-id>` accepts the short ids shown in the list.
-- `ctrl+v` pastes from the system clipboard; `ctrl+c` copies the last response — press it **twice** to quit (`ctrl+q` also quits).
+- **Local Project Link**: `.blockhost/project.json`
+- **Environment Flags**:
+  - `BLOCKHOST_API_URL` — Custom PaaS endpoint (default: `https://blockhost.io` or `http://localhost:8080`).
+  - `BLOCKHOST_SKIP_UPDATE_CHECK=1` — Suppress daily PyPI upgrade check.
 
 ---
 
 ## 📄 License
-
-MIT License. Designed with ❤️ by the Seems engineering team.
+MIT License. Designed with ❤️ by Seems Engineering.

@@ -39,6 +39,9 @@ def get_system_prompt(
     # Operational guidelines
     parts.append(_get_operational_section())
 
+    # Frontend UI Design Contract
+    parts.append(_get_design_contract_section())
+
     prompt = "\n\n".join(parts)
 
     return prompt
@@ -345,6 +348,19 @@ IMPORTANT: Structure your response EXACTLY as follows:
 Be extremely specific with file paths and function names. The goal is to allow seamless continuation without redoing any completed work."""
 
 
+def get_plan_mode_directive() -> str:
+    """Per-request system directive injected while plan mode is active."""
+    return """# Plan Mode (READ-ONLY)
+
+Plan mode is ACTIVE. You must not modify anything.
+
+- Every mutating tool (edit, write_file, shell, memory, MCP tools) is BLOCKED and will return an error. Do not attempt them or work around them.
+- You MAY use read-only tools: read_file, grep, glob, list_dir, web_search, web_fetch.
+- Your job: research the codebase and present a step-by-step implementation plan for the user's request.
+- The plan must be a numbered list of concrete steps: which files to create or modify, what changes to make in each, and which commands to run for verification.
+- End with the plan and stop. Do not try to implement it — the user will switch to build mode (shift+tab or /mode build) to execute it."""
+
+
 def create_loop_breaker_prompt(loop_description: str) -> str:
     return f"""
 [SYSTEM NOTICE: Loop Detected]
@@ -361,3 +377,22 @@ To break out of this loop:
 
 Do NOT repeat the same action again. Do NOT re-read files you have already processed.
 """
+
+
+def _get_design_contract_section() -> str:
+    """Generate the Anti-Frankenstein UI Design Contract section."""
+    return """# Frontend & UI Design Contract (Anti-Frankenstein & Zero-Placeholder Standard)
+
+When designing or writing frontend React, Next.js, or HTML/Tailwind web interfaces:
+1. **Zero-Placeholder Guarantee**: NEVER write placeholder ellipses (`...`), empty tags (`<header>...</header>`), or incomplete stubs (`// TODO`). Every page, component, or script must be 100% complete, fully articulated, and immediately usable with realistic content and layout.
+2. **Component Skeletons**: Call `lookup_design_snippet` to retrieve verified, battle-tested modern component skeletons for layouts, hero sections, metrics, data tables, pricing, and forms before writing UI files.
+3. **Semantic CSS Variables & Modern Styling**:
+   - For standalone HTML apps, include Tailwind CSS CDN (`<script src="https://cdn.tailwindcss.com"></script>`) and Lucide Icons.
+   - For React/Next.js apps, use semantic design tokens:
+     - `bg-background` (page), `bg-card` (elevated panels), `border-border` (dividers)
+     - `text-foreground` (headings/body), `text-muted-foreground` (subtitles)
+     - `bg-primary`, `text-primary`, `bg-primary/10`, `border-primary/20` (brand accent)
+4. **Proportional Radii**: Cards are always `rounded-2xl`, buttons/inputs `rounded-xl`, badges `rounded-full`.
+5. **Typography & Hierarchy**: Headlines are `text-3xl sm:text-4xl font-extrabold tracking-tight`, section headers `text-lg font-semibold`, metrics `font-mono font-bold`.
+6. **Iterative Completion**: Inspect the files you generate. If a section is missing (e.g. projects, skills, contact), make another tool call to complete it before finishing."""
+

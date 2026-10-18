@@ -18,6 +18,8 @@ class Agent:
         parent_client = None,
     ):
         self.config = config
+        self._owns_client = parent_client is None
+        self.confirmation_callback = confirmation_callback
         self.session: Session | None = Session(self.config, parent_client=parent_client)
         self.session.approval_manager.confirmation_callback = confirmation_callback
         self.orchestrator: Orchestrator | None = None
@@ -48,9 +50,12 @@ class Agent:
         messages get written to the stale context. Rebuild both.
         """
         if self.session and self.session.client:
-            await self.session.client.close_client()
+            if self._owns_client:
+                await self.session.client.close_client()
             await self.session.mcp_manager.shutdown()
         self.session = new_session
+        if self.confirmation_callback is not None:
+            self.session.approval_manager.confirmation_callback = self.confirmation_callback
         if self.orchestrator is not None:
             runtime = RuntimeState(
                 config=new_session.config,
@@ -63,7 +68,11 @@ class Agent:
                 chat_compactor=new_session.chat_compactor,
                 project_graph_context=new_session.project_graph_context,
             )
-            self.orchestrator = Orchestrator(runtime=runtime, planner=new_session.planner)
+            self.orchestrator = Orchestrator(
+                runtime=runtime,
+                planner=new_session.planner,
+                max_turns=self.config.max_turns,
+            )
 
     async def __aenter__(self):
         await self.session.initialize()
@@ -78,12 +87,17 @@ class Agent:
             chat_compactor=self.session.chat_compactor,
             project_graph_context=self.session.project_graph_context,
         )
-        self.orchestrator = Orchestrator(runtime=runtime, planner=self.session.planner)
+        self.orchestrator = Orchestrator(
+            runtime=runtime,
+            planner=self.session.planner,
+            max_turns=self.config.max_turns,
+        )
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
         if self.session and self.session.client:
-            await self.session.client.close_client()
+            if self._owns_client:
+                await self.session.client.close_client()
             await self.session.mcp_manager.shutdown()
             self.session.client = None
             self.session = None

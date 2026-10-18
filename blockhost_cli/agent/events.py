@@ -11,6 +11,7 @@ class AgentEventType(str, Enum):
     AGENT_END = "agent_end"
     AGENT_ERROR = "agent_error"
     PLAN = "plan"
+    THINKING_DELTA = "thinking_delta"
 
     TEXT_DELTA = "text_delta"
     TEXT_COMPLETE = "text_complete"
@@ -51,6 +52,13 @@ class AgentEvent:
         return cls(
             type=AgentEventType.PLAN,
             data={"steps": steps},
+        )
+
+    @classmethod
+    def thinking_delta(cls, content: str | None = None):
+        return cls(
+            type=AgentEventType.THINKING_DELTA,
+            data={"content": content or ""},
         )
 
     @classmethod

@@ -5,7 +5,11 @@ Single source of truth for colours, CSS variables and Rich theme.
 Matches the dark teal/green aesthetic from the reference screenshots.
 """
 
+from rich.markdown import Heading
 from rich.theme import Theme
+
+# Align h1 headings left
+Heading.LEVEL_ALIGN["h1"] = "left"
 
 # ── Textual CSS variables (injected into DEFAULT_CSS) ────────────────────────
 TEXTUAL_CSS = """
@@ -97,7 +101,7 @@ Screen {
 }
 
 /* ── assistant text ───────────────────────────────────────────────────── */
-.assistant-text {
+.assistant-text, AssistantMessage {
     color: #cdd6f4;
     padding: 0 0 1 0;
 }
@@ -130,6 +134,7 @@ Screen {
 #input-bar {
     height: auto;
     min-height: 4;
+    max-height: 14;
     border: tall #2a2e3e;
     background: #1e2030;
     padding: 0 1;
@@ -137,9 +142,11 @@ Screen {
     margin: 0 0 0 0;
 }
 #input-row {
-    height: 1;
+    height: auto;
+    min-height: 1;
+    max-height: 8;
     layout: horizontal;
-    align: left middle;
+    align: left top;
 }
 #status-hints {
     color: #585b70;
@@ -151,6 +158,9 @@ Screen {
     padding: 0 1;
     color: #cdd6f4;
     width: 1fr;
+    height: auto;
+    min-height: 1;
+    max-height: 7;
 }
 #chat-input:focus {
     border: none;
@@ -264,6 +274,28 @@ RICH_THEME = Theme(
         "tool.mcp": "#94e2d5",
         # Code
         "code": "#cdd6f4",
+        # Markdown elements
+        "markdown.paragraph": "#cdd6f4",
+        "markdown.text": "#cdd6f4",
+        "markdown.em": "italic #bac2de",
+        "markdown.emph": "italic #bac2de",
+        "markdown.strong": "bold #cdd6f4",
+        "markdown.code": "bold #a6e3a1 on #181825",
+        "markdown.code_block": "#cdd6f4 on #181825",
+        "markdown.block_quote": "italic #94e2d5",
+        "markdown.list": "#89b4fa",
+        "markdown.item": "#cdd6f4",
+        "markdown.item.bullet": "bold #89b4fa",
+        "markdown.item.number": "bold #89b4fa",
+        "markdown.hr": "#45475a",
+        "markdown.h1": "bold #89b4fa underline",
+        "markdown.h2": "bold #b4befe",
+        "markdown.h3": "bold #cba6f7",
+        "markdown.h4": "bold #f5c2e7",
+        "markdown.h5": "bold #f9e2af",
+        "markdown.h6": "bold #94e2d5",
+        "markdown.link": "underline #89b4fa",
+        "markdown.link_url": "underline #b4befe",
     }
 )
 

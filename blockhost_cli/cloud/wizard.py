@@ -47,12 +47,9 @@ def ensure_authenticated(api_url: str | None = None) -> AuthState:
             return auth
         except CloudClientError as err:
             if err.status_code is None:
-                # Transport failure (offline) — the stored tokens are still
-                # fine and a login prompt can't succeed either.
-                console.print(
-                    f"[yellow]! Cannot reach {target_api}. Check your connection and try again.[/yellow]"
-                )
-                raise SystemExit(1) from err
+                # Transport failure (offline / unreachable) — stored tokens are
+                # preserved so the user can continue with local models and offline sessions.
+                return auth
             if err.status_code in (401, 403):
                 # Access token expired or revoked — try the stored refresh
                 # token (the server rotates it on use) before forcing re-login.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import sys
 from pathlib import Path
 from rich.console import Console
 from rich.panel import Panel
@@ -46,6 +47,8 @@ def run_dev(cwd: Path, requested_port: int | None = None, reload: bool = True) -
 
     if not preferred_port:
         preferred_port = linked.port if linked else preset.default_port
+        if preset.name == "static_site" and preferred_port == 80:
+            preferred_port = 8000
 
     if is_port_in_use(preferred_port):
         free_port = find_free_port(start_port=preferred_port + 1)
@@ -73,15 +76,17 @@ def run_dev(cwd: Path, requested_port: int | None = None, reload: bool = True) -
     env = os.environ.copy()
     env["PORT"] = str(port)
 
-    # Check if Next.js or Node
+    # Check if Next.js, static_site, or Python ASGI
     if preset.name == "nextjs" and (cwd / "package.json").exists():
         cmd = ["npm", "run", "dev", "--", "-p", str(port)]
+    elif preset.name == "static_site":
+        cmd = [sys.executable, "-m", "http.server", str(port)]
     else:
         # Python / Xania / FastAPI
         module_app = entrypoint
         if ":" not in module_app:
             module_app = "main:app"
-        cmd = ["uvicorn", module_app, "--port", str(port)]
+        cmd = [sys.executable, "-m", "uvicorn", module_app, "--port", str(port)]
         if reload:
             cmd.append("--reload")
 

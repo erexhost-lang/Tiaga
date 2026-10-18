@@ -86,7 +86,10 @@ class GrepTool(Tool):
                 if pattern.search(line):
                     matches += 1
                     if not file_matches:
-                        rel_path = file_path.relative_to(invocation.cwd)
+                        try:
+                            rel_path = file_path.relative_to(invocation.cwd)
+                        except ValueError:
+                            rel_path = file_path
                         output_lines.append(f"=== {rel_path} ===")
                         file_matches = True
 

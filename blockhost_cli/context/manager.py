@@ -2,13 +2,27 @@
 from typing import Any
 import time
 from blockhost_cli.client.response import TokenUsage
-from blockhost_cli.config.config import Config
+from blockhost_cli.config.config import AgentMode, Config
 from blockhost_cli.tools_manager.base import Tool
 from datetime import datetime
 from .text import calculate_token
 
-from .prompts import get_system_prompt
+from .prompts import get_plan_mode_directive, get_system_prompt
+import re
 from dataclasses import dataclass, field
+
+SECRET_PATTERNS = re.compile(
+    r'(sk-[a-zA-Z0-9_\-]{20,}|ghp_[a-zA-Z0-9]{36}|AIza[0-9A-Za-z-_]{35}|postgres(?:ql)?://[^\s"\'\`]+)',
+    re.IGNORECASE,
+)
+
+def sanitize_for_llm(content: str | None) -> str | None:
+    """Scrub sensitive credentials (API keys, DB URLs) before passing context to LLM."""
+    if not content:
+        return content
+    return SECRET_PATTERNS.sub("[REDACTED_SECRET]", content)
+
+
 #context.py
 @dataclass
 class MessageItem:
@@ -19,11 +33,10 @@ class MessageItem:
     tool_calls:list[dict[str,Any]] = field(default_factory=list)
     token_count:int|None = None
 
-
-
     def to_dict(self)->dict[str,Any]:
         result: dict[str,Any] = {"role":self.role}
-        result["content"] = self.content if self.content is not None else ""
+        raw_content = self.content if self.content is not None else ""
+        result["content"] = sanitize_for_llm(raw_content) or ""
 
         if self.tool_call_id:
             result['tool_call_id'] = self.tool_call_id
@@ -60,11 +73,12 @@ class ContextManager:
 
     # --- Add message ---
     def add_user_message(self, content:str):
+        sanitized = sanitize_for_llm(content) or ""
         item = MessageItem(
                 role="user",
-                content=content,
+                content=sanitized,
                 token_count=calculate_token(
-                    text=content,
+                    text=sanitized,
                     model=self.model_name
                 )
         )
@@ -86,11 +100,12 @@ class ContextManager:
         )
         self.messages.append(item)
     def add_tool_message(self,tool_id:str,tool_content:str):
+        sanitized = sanitize_for_llm(tool_content) or ""
         item = MessageItem(
             role="tool",
-            content=tool_content or "",
+            content=sanitized,
             tool_call_id=tool_id,
-            token_count=calculate_token(tool_content or "", self.model_name),
+            token_count=calculate_token(sanitized, self.model_name),
         )
         self.messages.append(item)
 
@@ -117,6 +132,10 @@ class ContextManager:
                     ),
                 }
             )
+            # Injected per request (not baked into system_prompt) so a mid-session
+            # /mode or shift+tab switch applies from the very next model call.
+            if self.config.agent_mode == AgentMode.PLAN:
+                messages.append({"role": "system", "content": get_plan_mode_directive()})
         for item in self.messages:
             if isinstance(item, MessageItem):
                 messages.append(item.to_dict())
@@ -137,12 +156,17 @@ class ContextManager:
         self._latest_usage = usage
 
     def need_compression(self)->bool:
-        context_limit =  self.config.model.context_window
-        token_usage = self._total_usage.total_tokens
-        return token_usage > (context_limit*0.8)
+        context_limit = self.config.model.context_window or 160_000
+        active_tokens = sum(
+            (msg.token_count or 0) if isinstance(msg, MessageItem) else 0
+            for msg in self.messages
+        )
+        token_usage = max(self._latest_usage.total_tokens, active_tokens)
+        return token_usage > (context_limit * 0.8)
 
     def repplace_with_summary(self,summary:str)->None:
         self.messages = []
+        self._latest_usage = TokenUsage()
         continuation_content = f"""# Context Restoration (Previous Session Compacted)
 
         The previous conversation was compacted due to context length limits. Below is a detailed summary of the work done so far. 
@@ -198,12 +222,12 @@ class ContextManager:
         total_token = 0 
         pruned_tokens = 0 
         to_prune :list[MessageItem] = []
-        if user_message_count > 2:
+        if user_message_count < 2:
             return 0
         for msg in reversed(self.messages):
             if msg.role == "tool" and msg.tool_call_id:
-                if self.pruned_at:
-                    break
+                if msg.content == '[old tool result content cleared]':
+                    continue
                 token_count = msg.token_count or calculate_token(msg.content,self.model_name) 
                 total_token += token_count
 
@@ -225,6 +249,7 @@ class ContextManager:
 
     def clear(self)->None:
         self.messages = []
+        self._latest_usage = TokenUsage()
 
         
 

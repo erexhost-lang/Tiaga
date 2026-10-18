@@ -55,8 +55,13 @@ class AuthState:
     api_url: str = DEFAULT_API_URL
     refresh_token: str = ""
 
+    @property
+    def token(self) -> str:
+        return self.access_token
+
     def is_authenticated(self) -> bool:
         return bool(self.access_token and self.access_token.strip())
+
 
 
 @dataclass
@@ -68,6 +73,8 @@ class LinkedProject:
     port: int = 8000
     api_url: str = DEFAULT_API_URL
     created_at: str = ""
+    deployment_id: str = ""
+    tree_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +85,8 @@ class LinkedProject:
             "port": self.port,
             "apiUrl": self.api_url,
             "createdAt": self.created_at,
+            "deploymentId": self.deployment_id,
+            "treeHash": self.tree_hash,
         }
 
     @classmethod
@@ -95,6 +104,8 @@ class LinkedProject:
             port=int(data.get("port", 8000)),
             api_url=api_url,
             created_at=data.get("createdAt") or data.get("created_at", ""),
+            deployment_id=data.get("deploymentId") or data.get("deployment_id", ""),
+            tree_hash=data.get("treeHash") or data.get("tree_hash", ""),
         )
 
 

@@ -42,25 +42,21 @@ class EditFileTool(Tool):
         is_new_file = not path.exists()
         action = "created" if is_new_file else "updated"
 
+        is_outside = not path.resolve().is_relative_to(invocation.cwd.resolve())
         if is_new_file:
-
             diff = FileDiff(path,old_content="",new_content=params.new_string,is_new_file=True)
-        
-       
             return ToolConfirmation(
                 tool_name=self.name,
                 params=invocation.params,
                 description=f"Create new file path{path}",
                 diff=diff,
                 affected_paths=[path],
-
-
+                is_dangerous=is_outside,
             )
         old_content = path.read_text(encoding="utf-8")
 
         if params.replace_all:
             new_content = old_content.replace(params.old_string,params.new_string)
-
         else:
             new_content = old_content.replace(params.old_string,params.new_string,1)
 
@@ -68,7 +64,6 @@ class EditFileTool(Tool):
             path=path,
             old_content=old_content,
             new_content=new_content
-
         )
 
         return ToolConfirmation(
@@ -77,8 +72,7 @@ class EditFileTool(Tool):
             description=f"action Edit File path{path}",
             diff=diff,
             affected_paths=[path],
-
-
+            is_dangerous=is_outside,
         )
 
     
@@ -101,7 +95,7 @@ class EditFileTool(Tool):
 
             return ToolResult.success_result(
                 f"created path: {path} {line_count} no of lines",
-                diff = FileDiff(path,old_content=None,new_content=params.new_string,is_new_file=True),
+                diff = FileDiff(path,old_content="",new_content=params.new_string,is_new_file=True),
                 metadata={
                     'path':str(path),
                     "is_new_file":True,

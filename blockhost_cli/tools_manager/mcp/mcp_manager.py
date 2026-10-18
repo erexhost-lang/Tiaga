@@ -47,21 +47,20 @@ class MCPManager:
 
             for tool_info in client._tools.values():
 
-                mcp = MCPTool(tool_info=tool_info,
-                              client=client,
-                              config = self.config,
-                              name =f"mcp tool {tool_info.name}")
+                mcp = MCPTool(
+                    tool_info=tool_info,
+                    client=client,
+                    config=self.config,
+                    name=f"mcp_{tool_info.name}",
+                )
                 registry.register_mcp(mcp)
-                count +=1
+                count += 1
         return count
 
-
-
-    async def shutdown(self)->None:
+    async def shutdown(self) -> None:
         disconnection_task = [client.disconnect() for client in self._clients.values()]
-
-        asyncio.gather(*disconnection_task,return_exceptions=True)
-
+        if disconnection_task:
+            await asyncio.gather(*disconnection_task, return_exceptions=True)
         self._clients.clear()
 
         self.initialized = False

@@ -63,9 +63,12 @@ def detect_framework(source_dir: Path) -> FrameworkPreset:
     manifest_path = source_dir / "blockhost.toml"
     if manifest_path.exists():
         try:
-            import tomli
+            try:
+                import tomllib
+            except ImportError:
+                import tomli as tomllib  # type: ignore
 
-            data = tomli.loads(manifest_path.read_text(encoding="utf-8"))
+            data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
             fw = data.get("project", {}).get("framework", "").lower()
             if fw in PRESETS:
                 return PRESETS[fw]

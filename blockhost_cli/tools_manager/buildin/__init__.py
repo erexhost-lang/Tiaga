@@ -24,6 +24,7 @@ _BUILTIN_TOOL_SPECS: list[tuple[str, str]] = [
 
     ("TodosTool", "blockhost_cli.tools_manager.buildin.todo"),
     ("MemoryTool", "blockhost_cli.tools_manager.buildin.memory"),
+    ("LookupDesignSnippetTool", "blockhost_cli.tools_manager.buildin.design_snippets"),
 ]
 
 

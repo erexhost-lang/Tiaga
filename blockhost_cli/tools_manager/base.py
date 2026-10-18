@@ -86,6 +86,7 @@ class ToolConfirmation:
     command:str|None = None
     is_dangerous:bool = False
     affected_paths:list[Path] = field(default_factory=list)
+    always_allowed:bool = False
 
 class Tool_kind(str,Enum):
     READ = "read"

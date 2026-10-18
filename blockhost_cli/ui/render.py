@@ -111,12 +111,15 @@ class TUI:
     for the caller and marshal work onto the app loop.
     """
 
-    def __init__(self, console: Console | None, config: Config, provider_callback=None) -> None:
+    def __init__(self, console: Console | None, config: Config, provider_callback=None, mode_callback=None) -> None:
         self.config = config
         self.cwd = config.cwd
         # Called with (api_key, base_url, model) after the provider dialog
         # confirms; owned by the CLI so it can mutate the live config.
         self._provider_callback = provider_callback
+        # Called with (mode,) when the user cycles build/plan (shift+tab);
+        # returns the canonical mode value applied by the CLI.
+        self._mode_callback = mode_callback
 
         self._rich_console = console or _get_console()
 
@@ -137,12 +140,39 @@ class TUI:
             return self._app
 
         project_name = Path(self.cwd).name if self.cwd else "blockhost"
+        label = detect_provider_label(
+            self.config.api_key_value,
+            self.config.base_url_value,
+            self.config.model_source,
+        )
         app = BlockhostApp(
             title=f"Toad — {project_name}",
             cwd=str(self.cwd or "."),
+            mode=getattr(self.config, "agent_mode", "build").value
+            if hasattr(getattr(self.config, "agent_mode", None), "value")
+            else "build",
+            model=self.config.model_name or "",
+            provider=label or "",
             mounted_event=self._app_mounted,
         )
+        app._provider_callback = self._provider_callback
+        app._mode_callback = self._mode_callback
+        app._cli_custom_model = (
+            self.config.custom_model.model_dump()
+            if hasattr(self.config, "custom_model")
+            else {}
+        )
+        app._cli_custom_models = (
+            [m.model_dump() for m in self.config.get_custom_models()]
+            if hasattr(self.config, "get_custom_models")
+            else []
+        )
+        app._cli_has_key = bool(
+            getattr(self.config, "has_custom_credentials", lambda: False)()
+            or (getattr(self.config, "api_key", None) not in (None, "", "set_api_key"))
+        )
         self._app = app
+
 
         def _run() -> None:
             async def _inner() -> None:
@@ -161,9 +191,21 @@ class TUI:
     def _call(self, coro: Any, timeout: float | None = 30) -> Any:
         self._ensure_app()
         loop = self._app_loop
-        if loop is None:
-            return None
         if loop is None or loop.is_closed():
+            try:
+                if asyncio.iscoroutine(coro):
+                    coro.close()
+            except Exception:
+                pass
+            return None
+
+        # If already on the Textual event loop thread, never block the loop
+        # with future.result(timeout=30); schedule as a task instead.
+        if threading.current_thread() is self._app_thread:
+            try:
+                loop.create_task(_with_app_context(self._app, coro))
+            except Exception:
+                pass
             return None
 
         try:
@@ -177,10 +219,17 @@ class TUI:
     def _post(self, fn: Any, *args: Any) -> None:
         app = self._ensure_app()
         if self._app_loop and not self._app_loop.is_closed():
+            if threading.current_thread() is self._app_thread:
+                try:
+                    fn(*args)
+                except Exception:
+                    pass
+                return
             try:
                 app.call_from_thread(fn, *args)
             except Exception:
                 pass
+
 
     # ── welcome / help ───────────────────────────────────────────────────────
 
@@ -232,6 +281,11 @@ class TUI:
         self._streaming = True
         self._first_token_seen = False
         self._call(self._ensure_app().chat.start_assistant_block(loading_text))
+
+    def stream_thinking_delta(self, content: str) -> None:
+        if not self._streaming:
+            return
+        self._post(self._ensure_app().chat.stream_thinking_delta, content)
 
     def stream_assistant_delta(self, content: str) -> None:
         if not self._streaming:
@@ -330,7 +384,11 @@ class TUI:
                 elif line.startswith("-") and not line.startswith("---"):
                     removed += 1
 
-        filename = getattr(confirmation, "path", "") or confirmation.tool_name
+        filename = (
+            str(confirmation.affected_paths[0])
+            if confirmation.affected_paths
+            else getattr(confirmation, "path", "") or confirmation.tool_name
+        )
 
         result: str = self._call(
             self._ensure_app().request_approval(
@@ -339,8 +397,12 @@ class TUI:
                 added=added,
                 removed=removed,
                 description=confirmation.description,
-            )
+            ),
+            timeout=None,
         )
+        if result == "always_allow":
+            confirmation.always_allowed = True
+            return "always_allow"
         return result in {"allow", "always_allow"}
 
     # ── user input ───────────────────────────────────────────────────────────
@@ -365,6 +427,10 @@ class TUI:
         if self._app_loop and not self._app_loop.is_closed():
             self._post(self._ensure_app().chat_set_model_info, model, provider)
 
+    def set_mode_info(self, mode: str) -> None:
+        if self._app_loop and not self._app_loop.is_closed():
+            self._post(self._ensure_app().chat_set_mode_info, mode)
+
     def clear_conversation(self) -> None:
         self._post(self._ensure_app().chat.clear_messages)
 
@@ -382,23 +448,43 @@ class TUI:
         self._open_dialog(mode="provider")
 
     def open_model_dialog(self) -> None:
-        """Open the model switcher for the current provider; blocks until closed."""
+        """Open the model switcher (Blockhost Models & Your Models); blocks until closed."""
         self._open_dialog(mode="model")
+
+    def open_settings_dialog(self) -> None:
+        """Open the Settings & Custom BYOK configuration dialog; blocks until closed."""
+        self._open_dialog(mode="settings")
 
     def _open_dialog(self, mode: str = "provider") -> None:
         app = self._ensure_app()
         current_model = self.config.model_name or ""
-        # pass the PRESET ID so the dialog can show only this provider's
-        # models; the status line separately uses the display label
-        matched = match_preset(self.config.base_url_value, self.config.api_key_value)
+        matched = match_preset(
+            self.config.base_url_value,
+            self.config.api_key_value,
+            getattr(self.config, "model_source", "auto"),
+        )
         current_provider = matched["id"] if matched else ""
         has_key = bool((self.config.api_key_value or "").strip()) and self.config.api_key_value != "set_api_key"
+        custom_dump = (
+            self.config.custom_model.model_dump()
+            if hasattr(self.config, "custom_model")
+            else {}
+        )
+        custom_models_dump = (
+            [m.model_dump() for m in self.config.get_custom_models()]
+            if hasattr(self.config, "get_custom_models")
+            else []
+        )
+        app._cli_custom_model = custom_dump
+        app._cli_custom_models = custom_models_dump
         result = self._call(
             app.request_provider(
                 current_model,
                 current_provider=current_provider,
                 has_key=has_key,
                 mode=mode,
+                custom_model=custom_dump,
+                custom_models=custom_models_dump,
             ),
             timeout=None,
         )
@@ -410,11 +496,28 @@ class TUI:
                     api_key=result.get("api_key"),
                     base_url=result.get("base_url"),
                     model=result.get("model"),
+                    provider=result.get("provider"),
+                    model_source=result.get("model_source"),
                 )
             except Exception:
                 pass
-        label = detect_provider_label(result.get("api_key"), result.get("base_url"))
+        app._cli_custom_model = (
+            self.config.custom_model.model_dump()
+            if hasattr(self.config, "custom_model")
+            else {}
+        )
+        app._cli_custom_models = (
+            [m.model_dump() for m in self.config.get_custom_models()]
+            if hasattr(self.config, "get_custom_models")
+            else []
+        )
+        label = detect_provider_label(
+            result.get("api_key"),
+            result.get("base_url"),
+            result.get("model_source"),
+        )
         self.set_model_info(result.get("model") or current_model, label)
+
     # ── output-renderables builder ───────────────────────────────────────────
 
     def _build_tool_output_renderables(

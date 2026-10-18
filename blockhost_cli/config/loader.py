@@ -1,5 +1,7 @@
+from enum import Enum
 from pathlib import Path
 from typing import Any
+from pydantic import BaseModel
 try:
     # Python 3.11+ ships `tomllib` in the standard library.
     import tomllib as _toml
@@ -81,6 +83,22 @@ def _get_agent_md_file(cwd:Path)->str|None:
             content = agend_md_file.read_text(encoding="utf-8")
             return content
     return None
+
+def _sanitize_toml_data(data: Any) -> Any:
+    """Recursively convert Pydantic models, Enums, Paths, and nested structures
+    to primitive dicts/lists/strings/numbers suitable for TOML serialization."""
+    if isinstance(data, BaseModel):
+        return _sanitize_toml_data(data.model_dump())
+    if isinstance(data, dict):
+        return {k: _sanitize_toml_data(v) for k, v in data.items() if v is not None}
+    if isinstance(data, list):
+        return [_sanitize_toml_data(item) for item in data]
+    if isinstance(data, Path):
+        return str(data)
+    if isinstance(data, Enum):
+        return data.value
+    return data
+
 def _merge_dicts(base:dict[str,Any],overide:dict[str,Any])->dict[str,Any]:
     result = base.copy()
     for key,value in overide.items():
@@ -95,21 +113,40 @@ def _format_toml_value(value:Any)->str:
         return "true" if value else "false"
     if isinstance(value,(int,float)):
         return str(value)
+    if isinstance(value, Enum):
+        return _format_toml_value(value.value)
+    if isinstance(value, Path):
+        return _format_toml_value(str(value))
     if isinstance(value,str):
         escaped = value.replace("\\","\\\\").replace('"','\\"')
         return f'"{escaped}"'
+    if isinstance(value, BaseModel):
+        return _dict_to_toml(value.model_dump()).strip()
     if isinstance(value,list):
         inner = ", ".join(_format_toml_value(item) for item in value)
         return f"[{inner}]"
+    if isinstance(value, dict):
+        parts = [f'{k} = {_format_toml_value(v)}' for k, v in value.items() if v is not None]
+        return "{" + ", ".join(parts) + "}"
     raise ConfigError(f"Unsupported TOML value type: {type(value).__name__}")
 
 def _dict_to_toml(data:dict[str,Any],prefix:str|None = None)->str:
     lines:list[str] = []
     nested_items:list[tuple[str,dict[str,Any]]] = []
+    array_table_items:list[tuple[str,list[dict[str,Any]]]] = []
 
     for key,value in data.items():
+        if value is None:
+            continue
+        if isinstance(value, BaseModel):
+            value = value.model_dump()
         if isinstance(value,dict):
             nested_items.append((key,value))
+            continue
+        if isinstance(value,list) and value and all(isinstance(item,(dict, BaseModel)) for item in value):
+            array_table_items.append(
+                (key, [item.model_dump() if isinstance(item, BaseModel) else item for item in value])
+            )
             continue
         lines.append(f"{key} = {_format_toml_value(value)}")
 
@@ -123,6 +160,16 @@ def _dict_to_toml(data:dict[str,Any],prefix:str|None = None)->str:
         lines.append(f"[{table_name}]")
         lines.append(child_body)
 
+    for key,items in array_table_items:
+        table_name = f"{prefix}.{key}" if prefix else key
+        for item in items:
+            item_body = _dict_to_toml(item,prefix=table_name).strip()
+            if lines:
+                lines.append("")
+            lines.append(f"[[{table_name}]]")
+            if item_body:
+                lines.append(item_body)
+
     return "\n".join(lines).rstrip() + "\n"
 
 def update_system_config(values:dict[str,Any])->Path:
@@ -133,7 +180,8 @@ def _update_config_at_path(path:Path,values:dict[str,Any])->Path:
     current:dict[str,Any] = {}
     if path.is_file():
         current = _parse_toml(path)
-    merged = _merge_dicts(current,values)
+    sanitized_values = _sanitize_toml_data(values)
+    merged = _merge_dicts(current,sanitized_values)
     path.write_text(_dict_to_toml(merged),encoding="utf-8")
     return path
 

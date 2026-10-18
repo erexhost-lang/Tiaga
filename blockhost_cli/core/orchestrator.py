@@ -1,21 +1,31 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import AsyncGenerator
 
 from blockhost_cli.agent.events import AgentEvent
-from blockhost_cli.client.response import StreamEventType
+from blockhost_cli.client.response import StreamEventType, TokenUsage, ToolCall
 from blockhost_cli.core.executor import Executor
 from blockhost_cli.core.planner import Planner
 from blockhost_cli.core.runtime import RuntimeState
 from blockhost_cli.core.types import PlanStep
 
+logger = logging.getLogger(__name__)
+
 
 class Orchestrator:
-    def __init__(self, runtime: RuntimeState, planner: Planner):
+    """Autonomous Dynamic ReAct Agent Orchestrator.
+    
+    Operates an iterative loop (Sense -> Think -> Tool Call -> Observe -> Iterate)
+    allowing modern LLMs to think and write code continuously until the task is complete.
+    """
+
+    def __init__(self, runtime: RuntimeState, planner: Planner, max_turns: int = 25):
         self.runtime = runtime
         self.executor = Executor(runtime)
         self.planner = planner
+        self.max_turns = max_turns
 
     def _normalize_plan(self, plan: list[PlanStep], tools: set[str]) -> list[PlanStep]:
         valid_tool_steps: list[PlanStep] = []
@@ -53,92 +63,118 @@ class Orchestrator:
     async def run(self, message: str) -> AsyncGenerator[AgentEvent, None]:
         yield AgentEvent.agent_start(messages=message)
 
-        # Collect recent dialogue turns before adding current user message
-        history_for_planner: list[dict[str, str]] = []
-        for msg in self.runtime.context_manager.messages[-6:]:
-            if msg.role in ("user", "assistant"):
-                content = (msg.content or "").strip()
-                if content:
-                    history_for_planner.append({"role": msg.role, "content": content})
-
         self.runtime.context_manager.add_user_message(message)
 
-        tool_names = [tool.name for tool in self.runtime.tool_registry.get_tools()]
         tool_schemas = self.runtime.tool_registry.get_schemas()
-        
-        planned_steps = await self.planner.create_plan(
-            message, 
-            tool_names + ["llm"],
-            tool_schemas=tool_schemas,
-            max_retries=2,
-            project_context=self.runtime.project_graph_context,
-            conversation_history=history_for_planner,
-        )
-        plan = self._normalize_plan(planned_steps, set(tool_names))
-        plan_items = [
-            {"step": step.step, "task": step.task, "tool": step.tool, "input": step.input}
-            for step in plan
-        ]
-        yield AgentEvent.plan(plan_items)
-
+        turn_count = 0
         final_response = ""
-        for step in plan:
+
+        while turn_count < self.max_turns:
+            turn_count += 1
+
+            # 1. Manage context size and auto-compress if nearing limit
             if self.runtime.context_manager.need_compression():
                 summary, usage = await self.runtime.chat_compactor.compress(self.runtime.context_manager)
                 if summary:
                     self.runtime.context_manager.repplace_with_summary(summary=summary)
-                    self.runtime.context_manager.latest_usage(usage)
-                    self.runtime.context_manager.update_usage(usage)
+                    if usage:
+                        self.runtime.context_manager.update_usage(usage)
 
-            if step.tool == "llm":
-                response_text = ""
-                usage = None
-                error = None
-                async for event in self.executor.stream_llm_for_step(step=step, user_message=message):
-                    if event.type == StreamEventType.TEXT_DELTA and event.text_delta:
-                        content = event.text_delta.content or ""
-                        response_text += content
-                        yield AgentEvent.text_delta(content=content)
-                    elif event.type == StreamEventType.MESSAGE_COMPLETE:
-                        usage = event.usage
-                    elif event.type == StreamEventType.ERROR:
-                        error = event.error or "Unknown model error."
+            # 2. Get current full normalized conversation context
+            messages = self.runtime.context_manager.get_messages()
 
-                if error:
-                    final_response = error
-                    yield AgentEvent.agent_error(error=error)
-                    break
+            turn_text = ""
+            turn_tool_calls: list[ToolCall] = []
+            turn_usage: TokenUsage | None = None
+            turn_error: str | None = None
 
-                self.runtime.context_manager.add_assistant_message(response_text)
-                if usage:
-                    self.runtime.context_manager.latest_usage(usage)
-                    self.runtime.context_manager.update_usage(usage)
-                self.runtime.context_manager.pruning_tool_outputs()
-                final_response = response_text
-                yield AgentEvent.text_complete(response_text)
-                continue
+            # 3. Stream model reasoning, content, and native tool calls
+            async for event in self.runtime.client.chat_completion(
+                message=messages,
+                tools=tool_schemas if tool_schemas else None,
+                stream=True,
+            ):
+                if event.type == StreamEventType.TEXT_DELTA and event.text_delta:
+                    content = event.text_delta.content or ""
+                    turn_text += content
+                    yield AgentEvent.text_delta(content=content)
 
-            tool_call = {
-                "id": f"plan-{step.step}-{step.tool}",
-                "type": "function",
-                "function": {
-                    "name": step.tool,
-                    "arguments": json.dumps(step.input or {}),
-                },
-            }
-            self.runtime.context_manager.add_assistant_message("", tool_calls=[tool_call])
-            yield AgentEvent.tool_call_start(
-                call_id=tool_call["id"],
-                name=step.tool,
-                arguments=step.input or {},
-            )
+                elif event.type == StreamEventType.REASONING_DELTA and event.text_delta:
+                    content = event.text_delta.content or ""
+                    yield AgentEvent.thinking_delta(content=content)
 
-            executed = await self.executor.execute_tool_step(step)
-            yield AgentEvent.tool_call_complete(executed.call_id, executed.name, executed.result)
-            self.runtime.context_manager.add_tool_message(
-                executed.call_id,
-                executed.result.to_model_output(),
-            )
+                elif event.type == StreamEventType.TOOL_CALL_COMPLETE and event.tool_call:
+                    turn_tool_calls.append(event.tool_call)
+
+                elif event.type == StreamEventType.MESSAGE_COMPLETE:
+                    turn_usage = event.usage
+                    # Capture tool calls from non-streaming providers
+                    if event.tool_calls and not turn_tool_calls:
+                        turn_tool_calls.extend(event.tool_calls)
+
+                elif event.type == StreamEventType.ERROR:
+                    turn_error = event.error or "Unknown model error."
+
+            if turn_error:
+                final_response = turn_error
+                yield AgentEvent.agent_error(error=turn_error)
+                break
+
+            if turn_usage:
+                self.runtime.context_manager.latest_usage(turn_usage)
+                self.runtime.context_manager.update_usage(turn_usage)
+
+            # 4. If no tool calls were emitted, the agent has finished thinking and answered
+            if not turn_tool_calls:
+                self.runtime.context_manager.add_assistant_message(turn_text)
+                final_response = turn_text
+                yield AgentEvent.text_complete(turn_text)
+                break
+
+            # 5. Format assistant message with native tool calls
+            formatted_tool_calls = [
+                {
+                    "id": tc.call_id or f"call_{idx}",
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": json.dumps(tc.arguments) if isinstance(tc.arguments, dict) else str(tc.arguments or "{}"),
+                    },
+                }
+                for idx, tc in enumerate(turn_tool_calls)
+            ]
+            self.runtime.context_manager.add_assistant_message(turn_text, tool_calls=formatted_tool_calls)
+
+            # 6. Execute all emitted tool calls and inject feedback into conversation history
+            for tc in turn_tool_calls:
+                call_id = tc.call_id or f"call_{tc.name}"
+                args = tc.arguments if isinstance(tc.arguments, dict) else {}
+
+                yield AgentEvent.tool_call_start(
+                    call_id=call_id,
+                    name=tc.name,
+                    arguments=args,
+                )
+
+                executed = await self.executor.execute_tool_call(
+                    call_id=call_id,
+                    name=tc.name,
+                    args=args,
+                )
+
+                yield AgentEvent.tool_call_complete(
+                    executed.call_id,
+                    executed.name,
+                    executed.result,
+                )
+
+                self.runtime.context_manager.add_tool_message(
+                    executed.call_id,
+                    executed.result.to_model_output(),
+                )
+
             self.runtime.context_manager.pruning_tool_outputs()
 
+        if not final_response and turn_count >= self.max_turns:
+            final_response = f"Agent reached maximum turn limit ({self.max_turns})."
         yield AgentEvent.agent_end(response=final_response)

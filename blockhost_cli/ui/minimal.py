@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+import sys
 from typing import Any
 
 from rich.console import Console
@@ -57,7 +57,44 @@ class ModernUI:
     # ── USER INPUT ────────────────────────────────────────────────
 
     def prompt_user(self) -> str:
-        return input("\n❯ ")
+        sys.stdout.write("\n❯ ")
+        sys.stdout.flush()
+
+        if not sys.stdin.isatty():
+            line = sys.stdin.readline()
+            return line.rstrip("\r\n")
+
+        first_line = sys.stdin.readline()
+        if not first_line:
+            return ""
+
+        # Handle terminal bracketed paste if present (\x1b[200~ ... \x1b[201~)
+        if "\x1b[200~" in first_line:
+            content = first_line
+            while "\x1b[201~" not in content:
+                chunk = sys.stdin.readline()
+                if not chunk:
+                    break
+                content += chunk
+            start = content.find("\x1b[200~") + len("\x1b[200~")
+            end = content.find("\x1b[201~", start)
+            return (content[start:end] if end != -1 else content[start:]).strip()
+
+        lines = [first_line.rstrip("\r\n")]
+
+        # If a multiline block was pasted into the terminal, subsequent lines
+        # arrive rapidly in the OS stdin buffer (< 40ms)
+        try:
+            import select
+            while sys.stdin in select.select([sys.stdin], [], [], 0.04)[0]:
+                next_line = sys.stdin.readline()
+                if not next_line:
+                    break
+                lines.append(next_line.rstrip("\r\n"))
+        except Exception:
+            pass
+
+        return "\n".join(lines).strip()
 
     # ── ASSISTANT MESSAGE (Claude-style bubble) ───────────────────
 
@@ -162,12 +199,24 @@ class ModernUI:
     def handle_confirmation(self, confirmation: ToolConfirmation) -> bool:
         text = Text()
         text.append("⚠ Approval Required\n", style="warning")
-        text.append(confirmation.tool_name, style="primary")
+        target_info = (
+            f"File: {confirmation.affected_paths[0]}"
+            if confirmation.affected_paths
+            else f"Command: {confirmation.command}"
+            if confirmation.command
+            else confirmation.tool_name
+        )
+        text.append(f"{confirmation.tool_name}: {target_info}\n", style="primary")
+        if confirmation.description:
+            text.append(f"{confirmation.description}\n", style="dim")
 
         panel = Panel(text, border_style="warning")
         self.console.print(panel)
 
-        resp = input("Allow? [y/N]: ").lower()
+        resp = input("Allow? [y/N/a(always)]: ").strip().lower()
+        if resp in ("a", "always"):
+            confirmation.always_allowed = True
+            return "always_allow"
         return resp in ("y", "yes")
 
     # ── SYSTEM / NOTE MESSAGE ─────────────────────────────────────

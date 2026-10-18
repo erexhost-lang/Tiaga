@@ -51,11 +51,8 @@ BLOCKED_PATTERNS = [
     r'\bsu\b',
     
     # Network abuse / remote execution
-    r'\bcurl\b',
-    r'\bwget\b',
     r'\bnc\b',
     r'\bnetcat\b',
-    r'\bssh\b',
     
     # Process killing
     r'\bkill\s+-9\b',
@@ -64,7 +61,6 @@ BLOCKED_PATTERNS = [
     
     # Dangerous writes
     r'>\s*/dev/sda',
-    r'>\s*/dev/null',
     
     # Environment damage
     r'\bexport\s+PATH=',
@@ -185,11 +181,14 @@ class ShellTool(Tool):
         
         except asyncio.CancelledError:       
             if sys.platform != "win32":
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                try:
+                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                except (ProcessLookupError, OSError):
+                    pass
             else:
                 process.kill()
-                await process.wait()
-                raise
+            await process.wait()
+            raise
 
         display_output = None
         is_truncated = False

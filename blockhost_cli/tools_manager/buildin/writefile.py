@@ -38,14 +38,14 @@ class WriteFileTool(Tool) :
                 pass
 
         diff = FileDiff(path=str(path), old_content=old_content, new_content=params.content, is_new_file=is_new_file)
+        is_outside = not path.resolve().is_relative_to(invocation.cwd.resolve())
         return ToolConfirmation(
             tool_name=self.name,
             params=invocation.params,
             description=f"action {action} path{path}",
             diff=diff,
             affected_paths=[path],
-            is_dangerous= not is_new_file
-
+            is_dangerous=is_outside,
         )
 
     async def execute(self, invocation:ToolInvocation)->ToolResult:

@@ -110,6 +110,10 @@ def is_ignored(rel_path: str, patterns: list[str]) -> bool:
     rel_path = rel_path.replace("\\", "/")
     parts = rel_path.split("/")
 
+    # Always preserve .env.example as a safe template file
+    if parts[-1] == ".env.example":
+        return False
+
     for pattern in patterns:
         pattern = pattern.replace("\\", "/").rstrip("/")
 
@@ -166,8 +170,19 @@ def create_source_bundle(
                     continue
 
                 full_path = Path(root) / f
-                if full_path.is_symlink() and not full_path.exists():
-                    continue
+                if full_path.is_symlink():
+                    # Only keep symlinks that resolve inside the workspace. An
+                    # external target becomes an arbitrary file read/write
+                    # primitive when the archive is extracted server-side.
+                    try:
+                        resolved_target = full_path.resolve()
+                        if not resolved_target.is_relative_to(source_dir):
+                            continue
+                        target_rel = resolved_target.relative_to(source_dir).as_posix()
+                        if is_ignored(target_rel, patterns):
+                            continue
+                    except OSError:
+                        continue
 
                 try:
                     stat = full_path.stat()

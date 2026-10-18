@@ -17,6 +17,9 @@ _TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>(.*?)(</tool_call>|$)", re.DOTALL)
 _ARG_KEY_VALUE_RE = re.compile(
     r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", re.DOTALL
 )
+_FUNC_TAG_RE = re.compile(r"<function=([^>\s]+)\s*>(.*?)</function>", re.DOTALL)
+_PARAM_TAG_RE = re.compile(r"<parameter=([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL)
+
 
 
 def clean_markdown_json(text: str) -> str:
@@ -59,8 +62,20 @@ def _parse_tool_call_body(body: str) -> Optional[Dict[str, Any]]:
     if not body:
         return None
 
+    # Dialect 4: <function=name><parameter=k>v</parameter></function>
+    fn_match = _FUNC_TAG_RE.search(body)
+    if fn_match:
+        fn_name = fn_match.group(1).strip()
+        fn_body = fn_match.group(2)
+        fn_args: Dict[str, Any] = {}
+        for pm in _PARAM_TAG_RE.finditer(fn_body):
+            fn_args[pm.group(1).strip()] = pm.group(2).strip()
+        if fn_name:
+            return {"name": fn_name, "args": fn_args}
+
     # Dialect 3: legacy <arg_key>/<arg_value> pairs
     if "<arg_key>" in body:
+
         args: Dict[str, Any] = {}
         for m in _ARG_KEY_VALUE_RE.finditer(body):
             args[m.group(1).strip()] = m.group(2).strip()

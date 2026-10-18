@@ -71,7 +71,7 @@ PROVIDER_CAPABILITIES: Dict[str, ProviderCapabilities] = {
     # Ollama (local, OpenAI-compatible)
     "ollama": ProviderCapabilities(
         supports_streaming=True,
-        supports_tool_calls=False,  # Depends on model
+        supports_tool_calls=True,  # Modern Ollama models (Gemma 4, GLM, Llama 3) support native tool calls
         supports_vision=False,
         supports_parallel_tools=False,
         supports_cached_tokens=False,
@@ -157,17 +157,17 @@ def detect_provider_from_model(model_name: str) -> str:
     """Detect provider from model name"""
     model_lower = model_name.lower()
     
-    if model_lower.startswith("gpt-") or model_lower.startswith("gpt4"):
+    if "/" in model_lower:
+        # Slashed model IDs (e.g. anthropic/claude-3.5-sonnet, openai/gpt-4o,
+        # nvidia/nemotron-3-super-120b-a12b:free, openrouter/free) are OpenRouter
+        # or OpenAI-compatible gateway slugs.
+        return "openrouter"
+    elif model_lower.startswith("gpt-") or model_lower.startswith("gpt4") or model_lower.startswith("o1") or model_lower.startswith("o3"):
         return "openai"
     elif "claude" in model_lower:
         return "anthropic"
     elif "gemini" in model_lower:
         return "gemini"
-    elif "/" in model_lower:
-        provider = model_lower.split("/")[0]
-        if provider in PROVIDER_CAPABILITIES:
-            return provider
-        return "openrouter"  # Assume OpenRouter format
     elif "ollama" in model_lower or model_lower.startswith("llama"):
         return "ollama"
     elif "cohere" in model_lower:
@@ -182,10 +182,17 @@ def detect_provider_from_model(model_name: str) -> str:
 
 def detect_provider(model_name: str, base_url: str) -> str:
     """Detect provider from model name and/or base_url"""
-    # First try to detect from model name
+    # If base_url explicitly points to a known gateway (OpenRouter, Groq, Ollama, etc.),
+    # honor the endpoint protocol first so OpenAI-compatible gateways are never routed
+    # to native Anthropic/Gemini SDK clients.
+    if base_url and base_url != "set_base_url":
+        provider_from_url = detect_provider_from_url(base_url)
+        if provider_from_url in ("openrouter", "groq", "ollama", "openai", "mistral"):
+            return provider_from_url
+
     provider_from_model = detect_provider_from_model(model_name)
     if provider_from_model != "generic":
         return provider_from_model
     
-    # Then try to detect from URL
     return detect_provider_from_url(base_url)
+

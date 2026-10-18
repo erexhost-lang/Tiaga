@@ -6,7 +6,7 @@ from pydantic import BaseModel,Field
 
 
 from blockhost_cli.config.config import Config
-from blockhost_cli.tools_manager.base import Tool, ToolInvocation, ToolResult
+from blockhost_cli.tools_manager.base import Tool, ToolInvocation, ToolResult, Tool_kind
 
 
 
@@ -35,9 +35,23 @@ class SubagentTool(Tool):
     @property
     def description(self) -> str:
         return f"subagent_{self.definition.description}"
+
     schema = SubAgentParams
 
-    def is_mutating(self,params:dict[str,Any]):
+    MUTATING_TOOL_NAMES = {
+        "write_file", "edit", "edit_file", "shell", "execute", "terminal", "mcp"
+    }
+
+    @property
+    def tool_kind(self) -> Tool_kind:
+        if self.is_mutating({}):
+            return Tool_kind.WRITE
+        return Tool_kind.READ
+
+    def is_mutating(self, params: dict[str, Any] | None = None) -> bool:
+        allowed = getattr(self.definition, "allowed_tools", None)
+        if allowed:
+            return any(tool in self.MUTATING_TOOL_NAMES for tool in allowed)
         return True
     
     async def execute(self, invocation:ToolInvocation)->ToolResult:
@@ -48,6 +62,7 @@ class SubagentTool(Tool):
             return ToolResult.error_result("No goal specified for sub-agent")
         config_dict = self.config.to_dict()
         config_dict["max_turns"] = self.definition.max_turns
+        config_dict["approval"] = "auto"
         if self.definition.allowed_tools:
             config_dict['allowed_tools'] = self.definition.allowed_tools
 
@@ -85,13 +100,20 @@ class SubagentTool(Tool):
                         break
                     if event.type == AgentEventType.TOOL_CALL_START:
                         tool_call_list.append(event.data.get("name"))
-
-                    if event.type == AgentEventType.TOOL_CALL_END:
-                        final_response = event.data.get("output","")
-                    elif event.type== AgentEventType.AGENT_ERROR:
-                        error_output = event.data.get("error","Unknown")
-                        terminate_response="Error"
-                        final_response = f"Sub-Agent error occured {error_output}"
+                    elif event.type == AgentEventType.TOOL_CALL_END:
+                        final_response = event.data.get("output", "")
+                    elif event.type == AgentEventType.TEXT_COMPLETE:
+                        text = event.data.get("content") or event.data.get("text", "")
+                        if text:
+                            final_response = text
+                    elif event.type == AgentEventType.AGENT_END:
+                        resp = event.data.get("response", "")
+                        if resp:
+                            final_response = resp
+                    elif event.type == AgentEventType.AGENT_ERROR:
+                        error_output = event.data.get("error", "Unknown")
+                        terminate_response = "Error"
+                        final_response = f"Sub-Agent error occurred: {error_output}"
                         break
 
 

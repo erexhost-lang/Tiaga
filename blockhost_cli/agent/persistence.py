@@ -248,14 +248,16 @@ class PersistenceManager:
             con.execute(
                 """
                 INSERT OR REPLACE INTO checkpoints
-                    (checkpoint_id, session_id, title, created_at, updated_at, turn_count, messages, total_usage)
+                    (checkpoint_id, session_id, title, project_id, project_name, created_at, updated_at, turn_count, messages, total_usage)
                 VALUES
-                    (:checkpoint_id, :session_id, :title, :created_at, :updated_at, :turn_count, :messages, :total_usage)
+                    (:checkpoint_id, :session_id, :title, :project_id, :project_name, :created_at, :updated_at, :turn_count, :messages, :total_usage)
                 """,
                 {
                     "checkpoint_id": checkpoint_id,
                     "session_id": snapshot.session_id,
                     "title": snapshot.title,
+                    "project_id": snapshot.project_id,
+                    "project_name": snapshot.project_name,
                     "created_at": snapshot.created_at.isoformat(),
                     "updated_at": snapshot.updated_at.isoformat(),
                     "turn_count": snapshot.turn_count,
@@ -276,7 +278,7 @@ class PersistenceManager:
         with self._connect() as con:
             rows = con.execute(
                 """
-                SELECT checkpoint_id, session_id, title, created_at, updated_at, turn_count
+                SELECT checkpoint_id, session_id, title, project_id, project_name, created_at, updated_at, turn_count
                 FROM checkpoints
                 WHERE session_id = ?
                 ORDER BY created_at DESC

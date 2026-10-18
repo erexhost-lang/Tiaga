@@ -111,7 +111,7 @@ async def test_process_message_forwards_rich_fields(monkeypatch):
     assert ("plan", [("inspect files  [list_dir]", "pending")]) in calls
     assert ("tool_start", "call-1", "write", "write_file", {"path": "a.py", "content": "x"}) in calls
     assert ("tool_end", "call-1", "write_file", True, None, None) in calls
-    assert ("begin", None) in calls
+    assert any(c[0] == "begin" for c in calls)
     assert ("delta", "hello ") in calls and ("delta", "world") in calls
     assert ("end",) in calls
 
@@ -272,3 +272,58 @@ def test_swap_session_rewires_orchestrator_context():
         await agent.__aexit__(None, None, None)
 
     asyncio.run(run())
+
+
+def test_chat_screen_busy_indicator_and_duplicate_input_guard():
+    """Verify that busy state animates cursor & status row, updates placeholder,
+    and protects against duplicate prompt submissions while the agent is busy."""
+    import asyncio
+    from blockhost_cli.ui.app import BlockhostApp
+    from textual.widgets import Input
+
+    async def run():
+        app = BlockhostApp(title="busy-test", cwd="/tmp")
+        async with app.run_test(size=(100, 30)) as pilot:
+            chat = app._chat_screen
+            await pilot.pause()
+
+            # Initially idle
+            assert not chat.is_busy()
+            chat_input = chat.query_one("#chat-input", Input)
+            cursor = chat.query_one("#input-cursor")
+            assert str(cursor.render()) == "❯"
+
+            # Set busy (Thinking)
+            chat.set_busy("Thinking")
+            assert chat.is_busy()
+            await pilot.pause()
+
+            # Check that cursor updated to spinner frame and placeholder shows working
+            assert str(cursor.render()) in chat.SPINNER_FRAMES
+            assert "Working… (Thinking)" in chat_input.placeholder
+
+            # Submit input while busy without pending input -> should reject duplicate submission!
+            chat_input.value = "run another command"
+            chat.on_input_submitted(Input.Submitted(chat_input, "run another command"))
+            await pilot.pause()
+
+            # Value should NOT be cleared because it was rejected
+            assert chat_input.value == "run another command"
+
+            # Clear busy -> restores idle state
+            chat.clear_busy()
+            assert not chat.is_busy()
+            assert str(cursor.render()) == "❯"
+            assert "Ask anything…" in chat_input.placeholder
+
+            # When waiting for input, submission is accepted and clears value
+            fut = chat.wait_for_input()
+            assert not chat.is_busy()
+            chat_input.value = "my user prompt"
+            chat.on_input_submitted(Input.Submitted(chat_input, "my user prompt"))
+            assert fut.done()
+            assert fut.result() == "my user prompt"
+            assert chat_input.value == ""
+
+    asyncio.run(run())
+

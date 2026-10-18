@@ -19,17 +19,23 @@ from __future__ import annotations
 from typing import Any
 
 from rich.console import Group
+from rich.markdown import Heading, Markdown as RichMarkdown
 from rich.markup import escape
 from rich.syntax import Syntax
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.reactive import reactive
+from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import Input, OptionList, Static
 
 from .theme import TOOL_KIND_COLOR
+
+# Align h1 headings to the left margin like all other Markdown heading levels
+Heading.LEVEL_ALIGN["h1"] = "left"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -201,7 +207,8 @@ class ToolCallBlock(Static):
 
 class AssistantMessage(Static):
     """
-    Plain assistant prose.  Supports incremental append for streaming.
+    Plain assistant prose. Supports incremental append for streaming,
+    live Braille spinner animation while thinking/working, and live reasoning text preview.
     """
 
     DEFAULT_CSS = """
@@ -211,17 +218,111 @@ class AssistantMessage(Static):
     }
     """
 
+    SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._buffer = ""
+        self._is_thinking = False
+        self._thinking_label = "Thinking"
+        self._thought_text = ""
+        self._frame_idx = 0
+        self._start_time = 0.0
+        self._timer = None
+
+    def start_thinking(self, label: str = "Thinking") -> None:
+        import time
+        self._is_thinking = True
+        self._thinking_label = label
+        self._thought_text = ""
+        self._start_time = time.monotonic()
+        self._frame_idx = 0
+        self._render_thinking()
+        if self.is_mounted and self._timer is None:
+            try:
+                self._timer = self.set_interval(0.08, self._tick_spinner)
+            except Exception:
+                pass
+
+    def stop_thinking(self) -> None:
+        self._is_thinking = False
+        if self._timer is not None:
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            self._timer = None
+
+    def append_thought(self, delta: str) -> None:
+        self._thought_text += delta
+        if self._is_thinking:
+            self._render_thinking()
+
+    def _tick_spinner(self) -> None:
+        if not self._is_thinking:
+            return
+        self._frame_idx = (self._frame_idx + 1) % len(self.SPINNER_FRAMES)
+        self._render_thinking()
+
+    def _render_thinking(self) -> None:
+        import time
+        elapsed = time.monotonic() - self._start_time if self._start_time else 0.0
+        frame = self.SPINNER_FRAMES[self._frame_idx]
+        elapsed_str = f"{elapsed:.1f}s"
+
+        parts = [
+            Text.assemble(
+                (f"{frame} ", "bold #89b4fa"),
+                (f"{self._thinking_label}… ", "bold #cdd6f4"),
+                (f"({elapsed_str})", "#6c7086"),
+            )
+        ]
+        if self._thought_text.strip():
+            lines = [l.strip() for l in self._thought_text.splitlines() if l.strip()]
+            if lines:
+                last_line = lines[-1][-65:]
+                parts.append(Text(f"\n  › {last_line}", style="italic #7f849c"))
+        self.update(Group(*parts) if len(parts) > 1 else parts[0])
+
+    def on_mount(self) -> None:
+        if self._is_thinking and self._timer is None:
+            try:
+                self._timer = self.set_interval(0.08, self._tick_spinner)
+            except Exception:
+                pass
+
+    def on_unmount(self) -> None:
+        self.stop_thinking()
+
+    @property
+    def text(self) -> str:
+        return self._buffer
 
     def append(self, delta: str) -> None:
+        self.stop_thinking()
         self._buffer += delta
-        self.update(self._buffer)
+        self._refresh_markdown()
 
     def set_text(self, text: str) -> None:
+        self.stop_thinking()
         self._buffer = text
-        self.update(text)
+        self._refresh_markdown()
+
+    def _refresh_markdown(self) -> None:
+        if not self._buffer:
+            self.update("")
+            return
+        try:
+            self.update(AssistantMarkdown(self._buffer, code_theme="monokai"))
+        except Exception:
+            self.update(self._buffer)
+
+
+class AssistantMarkdown(RichMarkdown):
+    """Rich Markdown renderable whose str() returns the underlying markup text."""
+
+    def __str__(self) -> str:
+        return self.markup
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -287,15 +388,24 @@ class InputBar(Widget):
     InputBar {
         height: auto;
         min-height: 4;
+        max-height: 14;
         border: tall #2a2e3e;
         background: #1e2030;
         padding: 0 1;
         layout: vertical;
     }
     #input-row {
-        height: 1;
+        height: auto;
+        min-height: 1;
+        max-height: 8;
         layout: horizontal;
-        align: left middle;
+        align: left top;
+    }
+    #input-cursor {
+        color: #89b4fa;
+        padding: 0 1 0 0;
+        width: auto;
+        align: left top;
     }
     InputBar Static {
         color: #45475a;
@@ -308,6 +418,9 @@ class InputBar(Widget):
         padding: 0 1;
         color: #cdd6f4;
         width: 1fr;
+        height: auto;
+        min-height: 1;
+        max-height: 7;
     }
     InputBar Input:focus {
         border: none;
@@ -378,6 +491,7 @@ class FooterBar(Static):
 
     _BINDINGS: list[tuple[str, str]] = [
         ("/", "commands"),
+        ("⇧⇥", "mode"),
         ("^m", "provider"),
         ("^v", "paste"),
         ("^c", "copy"),
@@ -433,9 +547,9 @@ class ApprovalSidebar(Static):
         self._selected = 0   # 0=AlwaysAllow, 1=Allow, 2=Reject
 
     def on_mount(self) -> None:
-        self._render()
+        self._refresh_sidebar()
 
-    def _render(self) -> None:
+    def _refresh_sidebar(self) -> None:
         t = Text()
         options = [
             ("A", "Always Allow"),
@@ -457,11 +571,20 @@ class ApprovalSidebar(Static):
 
     def select_next(self) -> None:
         self._selected = (self._selected + 1) % 3
-        self._render()
+        self._refresh_sidebar()
 
     def select_prev(self) -> None:
         self._selected = (self._selected - 1) % 3
-        self._render()
+        self._refresh_sidebar()
+
+    def on_click(self, event: events.Click) -> None:
+        row = event.y - self.styles.padding.top
+        if 0 <= row < 3:
+            self._selected = row
+            self._refresh_sidebar()
+            action = self.selected_action
+            if self.screen and hasattr(self.screen, "_resolve"):
+                self.screen._resolve(action)
 
     @property
     def selected_action(self) -> str:
@@ -502,9 +625,9 @@ class DiffView(Static):
         self._language = language
 
     def on_mount(self) -> None:
-        self._render()
+        self._refresh_diff()
 
-    def _render(self) -> None:
+    def _refresh_diff(self) -> None:
         header = Text()
         header.append(f"  {self._filename}", style="#cdd6f4")
         header.append("  (", style="#6c7086")
@@ -577,8 +700,14 @@ def clipboard_paste() -> str | None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 SLASH_COMMANDS: list[tuple[str, str]] = [
-    ("/model", "Switch model for the current provider"),
-    ("/provider", "Connect a provider (endpoint + API key)"),
+    ("/mode", "Toggle or view agent mode: ⌨ build or ⏸ plan (shift+tab / ctrl+t)"),
+    ("/mode build", "Switch to Build mode: full tool execution and code editing"),
+    ("/mode plan", "Switch to Plan mode: read-only architecture research and planning"),
+    ("/model", "Switch between Blockhost Models (Credits) and Your Models (BYOK)"),
+    ("/deploy", "Show deployment guide, indicators & status (run /deploy now)"),
+    ("/deploy now", "Deploy current project to Blockhost Cloud PaaS immediately"),
+    ("/settings", "View all settings or configure Custom API Key + Base URL + Model"),
+    ("/provider", "Connect a custom provider (endpoint + API key + model)"),
     ("/help", "Show available commands"),
     ("/approval", "Change approval mode (on_request / always / never)"),
     ("/config", "Show current configuration"),
@@ -593,61 +722,227 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/restore", "Restore a checkpoint"),
     ("/title", "Set session title"),
     ("/clear", "Clear conversation history"),
-    ("/api_key", "Set provider API key"),
+    ("/api_key", "Set custom provider API key"),
     ("/base_url", "Set custom OpenAI-compatible endpoint"),
     ("/exit", "Exit the app"),
 ]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# ChatInput — Input with palette navigation + ctrl+v paste
+# ChatInput — Input with multiline paste, paragraph support, palette navigation
 # ─────────────────────────────────────────────────────────────────────────────
 
 class ChatInput(Input):
-    """Input that cooperates with the CommandPalettePopup and pastes with ctrl+v."""
+    """Input that supports multiline paste, large paragraphs, palette navigation,
+    manual newlines (shift+enter / alt+enter / ctrl+j), and multiline cursor navigation."""
+
+    DEFAULT_CSS = """
+    ChatInput {
+        height: auto;
+        min-height: 1;
+        max-height: 7;
+        background: transparent;
+        border: none;
+        padding: 0 1;
+        color: #cdd6f4;
+        width: 1fr;
+    }
+    """
 
     BINDINGS = [
         Binding("ctrl+v", "paste_clipboard", "Paste", show=False),
+        Binding("shift+enter", "insert_newline", "New line", show=False),
+        Binding("alt+enter", "insert_newline", "New line", show=False),
+        Binding("ctrl+j", "insert_newline", "New line", show=False),
     ]
 
-    def on_key(self, event: Any) -> None:
-        try:
-            palette = self.app.screen.query_one("#command-palette", CommandPalettePopup)
-        except Exception:
-            return
-        if not palette.display:
-            return
-        if event.key == "down":
-            palette.action_cursor_down()
-            event.prevent_default()
-            event.stop()
-        elif event.key == "up":
-            palette.action_cursor_up()
-            event.prevent_default()
-            event.stop()
-        elif event.key in ("enter", "tab"):
-            selected = palette.current_command()
-            if selected is not None:
-                palette.hide()
-                stripped = self.value.strip()
-                if stripped == selected or stripped.startswith(selected + " "):
-                    # Command already complete — Enter runs it.
-                    event.stop()
-                    self.run_worker(self.action_submit(), name="chat-submit", exclusive=False)
-                    return
-                self.value = selected + " "
-                self.cursor_position = len(self.value)
-            event.prevent_default()
-            event.stop()
-        elif event.key == "escape":
-            palette.hide()
-            event.prevent_default()
-            event.stop()
+    def get_content_height(self, container: Any, viewport: Any, width: int) -> int:
+        if not self.value or "\n" not in self.value:
+            return 1
+        lines = self.value.split("\n")
+        return min(max(len(lines), 1), 6)
+
+    def _offset_to_line_col(self, offset: int) -> tuple[int, int]:
+        lines = self.value.split("\n")
+        cur = 0
+        for l_idx, line in enumerate(lines):
+            line_len = len(line)
+            if cur + line_len >= offset or l_idx == len(lines) - 1:
+                return (l_idx, max(0, offset - cur))
+            cur += line_len + 1
+        return (0, 0)
+
+    def _line_col_to_offset(self, line_idx: int, col: int) -> int:
+        lines = self.value.split("\n")
+        line_idx = max(0, min(len(lines) - 1, line_idx))
+        col = max(0, min(len(lines[line_idx]), col))
+        return sum(len(lines[i]) + 1 for i in range(line_idx)) + col
+
+    def _move_cursor_vertical(self, delta: int) -> bool:
+        if "\n" not in self.value:
+            return False
+        line_idx, col = self._offset_to_line_col(self.cursor_position)
+        target_line = line_idx + delta
+        lines = self.value.split("\n")
+        if 0 <= target_line < len(lines):
+            new_col = min(col, len(lines[target_line]))
+            self.cursor_position = self._line_col_to_offset(target_line, new_col)
+            return True
+        return False
+
+    def render_line(self, y: int) -> Strip:
+        if not self.value or "\n" not in self.value:
+            return super().render_line(y)
+
+        lines = self.value.split("\n")
+        max_visible = min(len(lines), 6)
+        if y >= max_visible:
+            return Strip.blank(self.size.width, self.rich_style)
+
+        cursor_line, cursor_col = self._offset_to_line_col(self.cursor_position)
+        line_offset = 0
+        if len(lines) > 6:
+            line_offset = max(0, min(cursor_line - 2, len(lines) - 6))
+
+        target_idx = line_offset + y
+        target_line = lines[target_idx] if target_idx < len(lines) else ""
+
+        console = self.app.console
+        console_options = self.app.console_options
+        max_content_width = self.scrollable_content_region.width
+
+        line_text = Text(target_line, style="color(252)", no_wrap=True, overflow="ellipsis")
+        if self.has_focus and self._cursor_visible and cursor_line == target_idx:
+            cursor_style = self.get_component_rich_style("input--cursor")
+            if cursor_col >= len(line_text):
+                line_text.append(" ")
+            line_text.stylize(cursor_style, cursor_col, cursor_col + 1)
+
+        segments = list(console.render(line_text, console_options.update_width(max_content_width + 1)))
+        strip = Strip(segments)
+        strip = strip.crop(0, max_content_width + 1)
+        strip = strip.extend_cell_length(max_content_width + 1)
+        return strip.apply_style(self.rich_style)
+
+    def on_paste(self, event: events.Paste) -> None:
+        event.prevent_default()
+        event.stop()
+        if event.text:
+            self._insert_pasted_text(event.text)
+
+    def action_insert_newline(self) -> None:
+        self.insert_text_at_cursor("\n")
 
     def action_paste_clipboard(self) -> None:
         text = clipboard_paste()
+        if not text:
+            try:
+                text = getattr(self.app, "clipboard", None)
+            except Exception:
+                text = None
+        if not text:
+            try:
+                import pyperclip
+                text = pyperclip.paste()
+            except Exception:
+                pass
         if text:
-            self.insert_text_at_cursor(text.replace("\r\n", "\n"))
+            self._insert_pasted_text(text)
+
+    def _insert_pasted_text(self, text: str) -> None:
+        if not text:
+            return
+        cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+        self.insert_text_at_cursor(cleaned)
+        line_count = cleaned.count("\n") + 1
+        char_count = len(cleaned)
+        if line_count > 1 or char_count > 300:
+            if hasattr(self.app, "notify"):
+                self.app.notify(
+                    f"Pasted {line_count} lines ({char_count:,} chars). Enter to send · Shift+Enter newline",
+                    title="Multiline Paste",
+                    severity="information",
+                    timeout=3.5,
+                )
+
+    def _watch_value(self, value: str) -> None:
+        super()._watch_value(value)
+        try:
+            status_row = self.app.screen.query_one(StatusRow)
+            hints_node = status_row.query_one("#status-hints", Static)
+            if "\n" in value or len(value) > 200:
+                l_cnt = value.count("\n") + 1
+                c_cnt = len(value)
+                hints_node.update(f"📋 {l_cnt} lines · {c_cnt:,} chars   ⏎ send   ⇧⏎ newline")
+                hints_node.styles.color = "#a6e3a1"
+            else:
+                hints_node.update("⇧tab mode   / commands   ctrl+m provider   ctrl+v paste   ctrl+c copy")
+                hints_node.styles.color = "#585b70"
+        except Exception:
+            pass
+
+    def on_key(self, event: Any) -> None:
+        if event.key in ("shift+tab", "ctrl+t", "f3"):
+            event.prevent_default()
+            event.stop()
+            if hasattr(self.app.screen, "action_cycle_mode"):
+                self.app.screen.action_cycle_mode()
+            return
+
+        if event.key in ("shift+enter", "alt+enter", "ctrl+j"):
+            event.prevent_default()
+            event.stop()
+            self.action_insert_newline()
+            return
+
+        try:
+            palette = self.app.screen.query_one("#command-palette", CommandPalettePopup)
+        except Exception:
+            palette = None
+
+        if palette and palette.display:
+            if event.key == "down":
+                palette.action_cursor_down()
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key == "up":
+                palette.action_cursor_up()
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key in ("enter", "tab"):
+                selected = palette.current_command()
+                if selected is not None:
+                    palette.hide()
+                    stripped = self.value.strip()
+                    if stripped == selected or stripped.startswith(selected + " "):
+                        # Command already complete — Enter runs it.
+                        event.stop()
+                        self.run_worker(self.action_submit(), name="chat-submit", exclusive=False)
+                        return
+                    self.value = selected + " "
+                    self.cursor_position = len(self.value)
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key == "escape":
+                palette.hide()
+                event.prevent_default()
+                event.stop()
+                return
+        else:
+            if "\n" in self.value:
+                if event.key == "up":
+                    if self._move_cursor_vertical(-1):
+                        event.prevent_default()
+                        event.stop()
+                        return
+                elif event.key == "down":
+                    if self._move_cursor_vertical(1):
+                        event.prevent_default()
+                        event.stop()
+                        return
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -743,8 +1038,17 @@ class StatusRow(Static):
         align: left middle;
         color: #6c7086;
     }
+    #status-mode {
+        width: auto;
+        color: #a6e3a1;
+    }
     #status-model {
         color: #89b4fa;
+        width: auto;
+        padding: 0 1 0 0;
+    }
+    #status-activity {
+        color: #f9e2af;
         width: 1fr;
     }
     #status-hints {
@@ -754,14 +1058,38 @@ class StatusRow(Static):
     """
 
     def compose(self) -> ComposeResult:
+        yield Static("", id="status-mode", markup=False)
         yield Static("", id="status-model", markup=False)
-        yield Static("/ commands   ctrl+m provider   ctrl+v paste   ctrl+c copy", id="status-hints", markup=False)
+        yield Static("", id="status-activity", markup=True)
+        yield Static(
+            "⇧tab mode   / commands   ctrl+m provider   ctrl+v paste   ctrl+c copy",
+            id="status-hints",
+            markup=False,
+        )
+
+    def set_activity(self, markup: str = "") -> None:
+        try:
+            self.query_one("#status-activity", Static).update(markup)
+        except Exception:
+            pass
 
     def set_model_info(self, model: str, provider: str) -> None:
         try:
             self.query_one("#status-model", Static).update(
-                f"build · {model or 'no model'}" + (f" · {provider}" if provider else "")
+                f"{model or 'no model'}" + (f" · {provider}" if provider else "")
             )
+        except Exception:
+            pass
+
+    def set_mode_info(self, mode: str) -> None:
+        try:
+            node = self.query_one("#status-mode", Static)
+            if mode == "plan":
+                node.update("⏸ plan · ")
+                node.styles.color = "#f9e2af"
+            else:
+                node.update("⌨ build · ")
+                node.styles.color = "#a6e3a1"
         except Exception:
             pass
 
@@ -781,4 +1109,14 @@ class UserMessage(Static):
         self._text = text
 
     def on_mount(self) -> None:
-        self.update(Text.assemble(("❯ ", "#585b70 bold"), (self._text, "")))
+        lines = self._text.split("\n")
+        if len(lines) <= 1:
+            self.update(Text.assemble(("❯ ", "#585b70 bold"), (self._text, "")))
+        else:
+            t = Text()
+            t.append("❯ ", style="#585b70 bold")
+            t.append(lines[0] + "\n", style="#89b4fa")
+            for line in lines[1:-1]:
+                t.append("  " + line + "\n", style="#89b4fa")
+            t.append("  " + lines[-1], style="#89b4fa")
+            self.update(t)

@@ -40,10 +40,9 @@ class GlobTool(Tool):
                     continue
 
                 file_path = Path(root) / filename
-                if not is_binary(file_path):
-                    files.append(file_path)
-                    if len(files) >= 500:
-                        return files
+                files.append(file_path)
+                if len(files) >= 5000:
+                    return files
 
         return files
 

@@ -146,10 +146,10 @@ def test_normalize_truncates_huge_tool_output():
     msgs = [
         {"role": "user", "content": "read it"},
         {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "c1", "content": "x" * 20000},
+        {"role": "tool", "tool_call_id": "c1", "content": "x" * 150000},
     ]
     out = _provider().normalize_messages(msgs)
-    assert len(out[-1]["content"]) < 8000
+    assert len(out[-1]["content"]) < 110000
     assert "output truncated" in out[-1]["content"]
 
 

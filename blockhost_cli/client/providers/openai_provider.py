@@ -8,9 +8,10 @@ from blockhost_cli.client.glm_compat import XMLStreamMask, extract_tool_calls_fr
 from blockhost_cli.client.response import StreamEvent, StreamEventType, TextDelta, TokenUsage, ToolCall, ToolCallDelta, parse_tool_call_arguments
 from blockhost_cli.client.providers.base import BaseLLMProvider, ProviderConfig
 
-# Tool outputs above this size flood the context and push reasoning models
-# past their output limit mid-answer.
-_MAX_TOOL_OUTPUT_CHARS = 6000
+# Tool outputs above this size flood the context and push models
+# past their context or payload limit. Generous 120k chars (~30k tokens)
+# preserves entire code files, test outputs, and git diffs intact for the LLM.
+_MAX_TOOL_OUTPUT_CHARS = 120_000
 
 
 class OpenAIProvider(BaseLLMProvider):
@@ -18,8 +19,11 @@ class OpenAIProvider(BaseLLMProvider):
 
     async def initialize(self) -> None:
         """Initialize OpenAI async client"""
+        key = self.config.api_key
+        if not key and self.config.base_url:
+            key = "local"
         self.client = AsyncOpenAI(
-            api_key=self.config.api_key,
+            api_key=key,
             base_url=self.config.base_url,
         )
 
@@ -100,8 +104,8 @@ class OpenAIProvider(BaseLLMProvider):
                 else:
                     continue  # orphan tool result — strict providers reject it
                 if len(item["content"]) > _MAX_TOOL_OUTPUT_CHARS:
-                    head = item["content"][:4000]
-                    tail = item["content"][-1500:]
+                    head = item["content"][:80_000]
+                    tail = item["content"][-20_000:]
                     item["content"] = (
                         f"{head}\n\n...[output truncated, {len(item['content'])} chars total]...\n\n{tail}"
                     )
@@ -129,6 +133,36 @@ class OpenAIProvider(BaseLLMProvider):
                 merged.append(item)
         return merged
 
+    @staticmethod
+    def _inject_xml_tool_prompt(
+        messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Inject XML <tool_call> instructions when an OpenRouter upstream lacks native tool support."""
+        lines = [
+            "\n\n## Tool Use Instructions",
+            "When you need to call a tool, output an XML block in this exact format:",
+            "<tool_call>",
+            "<function=TOOL_NAME>",
+            "<parameter=PARAM_NAME>VALUE</parameter>",
+            "</function>",
+            "</tool_call>",
+            "\nAvailable tools:",
+        ]
+        for t in tools:
+            fn = t.get("function", t)
+            name = fn.get("name", "")
+            desc = fn.get("description", "")
+            params = json.dumps(fn.get("parameters", {}))
+            lines.append(f"- `{name}`: {desc} | schema: {params}")
+        instruction = "\n".join(lines)
+
+        updated = [dict(m) for m in messages]
+        if updated and updated[0].get("role") == "system":
+            updated[0]["content"] = (updated[0].get("content") or "") + instruction
+        else:
+            updated.insert(0, {"role": "system", "content": instruction.strip()})
+        return updated
+
     async def chat_completion(
         self,
         messages: List[Dict[str, Any]],
@@ -136,23 +170,27 @@ class OpenAIProvider(BaseLLMProvider):
         stream: bool = True,
         tool_choice: str | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
-        """Execute chat completion with OpenAI API"""
+        """Execute chat completion with OpenAI API and OpenRouter resilience fallbacks."""
         if not self.client:
             await self.initialize()
 
         normalized_messages = self.normalize_messages(messages)
-        kwargs = {
+        kwargs: Dict[str, Any] = {
             "model": self.config.model_name,
             "messages": normalized_messages,
             "stream": stream,
         }
 
+        built_tools: List[Dict[str, Any]] | None = None
         if tools:
-            kwargs["tools"] = self.build_tools(tools)
+            built_tools = self.build_tools(tools)
+            kwargs["tools"] = built_tools
             kwargs["tool_choice"] = tool_choice or "auto"
 
-        # Retry logic
-        for attempt in range(3):
+        is_openrouter = "openrouter" in (self.config.base_url or "").lower()
+
+        # Retry logic with automatic OpenRouter tool & free-router fallbacks
+        for attempt in range(4):
             try:
                 if stream:
                     async for event in self._stream_response(kwargs):
@@ -162,6 +200,48 @@ class OpenAIProvider(BaseLLMProvider):
                     yield event
                 return
             except Exception as e:
+                err_lower = str(e).lower()
+
+                # 1. Upstream model on OpenRouter does not support native tool calling (404/400)
+                if "tools" in kwargs and any(
+                    marker in err_lower
+                    for marker in (
+                        "support tool use",
+                        "tool compatibility",
+                        "tool_choice",
+                        "support tools",
+                        "no endpoints found that support tool",
+                    )
+                ):
+                    kwargs.pop("tools", None)
+                    kwargs.pop("tool_choice", None)
+                    if built_tools:
+                        kwargs["messages"] = self._inject_xml_tool_prompt(
+                            normalized_messages, built_tools
+                        )
+                    continue
+
+                # 2. Master OpenRouter account has $0 purchased credits on a paid model (402)
+                #    or upstream endpoint for the requested model is unavailable (404 No endpoints found)
+                if (
+                    is_openrouter
+                    and kwargs.get("model") != "openrouter/free"
+                    and any(
+                        marker in err_lower
+                        for marker in (
+                            "never purchased credits",
+                            "openrouter_credits",
+                            "insufficient credits",
+                            "no endpoints found",
+                            "afford",
+                            "402",
+                        )
+                    )
+                ):
+                    kwargs["model"] = "openrouter/free"
+                    continue
+
+
                 if attempt < 2:
                     import asyncio
                     wait_time = 2 ** attempt
@@ -181,6 +261,7 @@ class OpenAIProvider(BaseLLMProvider):
         finish_reason: str | None = None
         usage: TokenUsage | None = None
         tool_calls: Dict[int, Dict[str, Any]] = {}
+        raw_content_buffer: str = ""
         # Swallows <think>/<tool_call> XML that reasoning models leak into
         # content, even when the markers split across token boundaries.
         mask = XMLStreamMask()
@@ -211,6 +292,7 @@ class OpenAIProvider(BaseLLMProvider):
                 )
 
             if delta.content:
+                raw_content_buffer += delta.content
                 visible = mask.feed(delta.content)
                 if visible:
                     yield StreamEvent(
@@ -267,11 +349,24 @@ class OpenAIProvider(BaseLLMProvider):
                 ),
             )
 
+        if not tool_calls and raw_content_buffer:
+            leaked, _, _ = extract_tool_calls_from_text(raw_content_buffer)
+            for idx, leaked_call in enumerate(leaked):
+                yield StreamEvent(
+                    type=StreamEventType.TOOL_CALL_COMPLETE,
+                    tool_call=ToolCall(
+                        call_id=f"leaked-{idx}",
+                        name=leaked_call["name"],
+                        arguments=leaked_call["args"],
+                    ),
+                )
+
         yield StreamEvent(
             type=StreamEventType.MESSAGE_COMPLETE,
             finished_reason=finish_reason,
             usage=usage,
         )
+
 
     async def _non_stream_response(
         self, kwargs: Dict[str, Any]

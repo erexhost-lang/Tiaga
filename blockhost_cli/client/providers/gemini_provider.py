@@ -2,7 +2,10 @@
 
 import json
 from typing import Any, AsyncGenerator, Dict, List
-import google.generativeai as genai
+try:
+    import google.generativeai as genai
+except ImportError:  # pragma: no cover
+    genai = None  # type: ignore
 
 from blockhost_cli.client.response import StreamEvent, StreamEventType, TextDelta, TokenUsage, ToolCall, ToolCallDelta, parse_tool_call_arguments
 from blockhost_cli.client.providers.base import BaseLLMProvider, ProviderConfig
@@ -13,6 +16,8 @@ class GeminiProvider(BaseLLMProvider):
 
     async def initialize(self) -> None:
         """Initialize Gemini client"""
+        if genai is None:
+            raise ImportError("The 'google-generativeai' package is required for GeminiProvider.")
         genai.configure(api_key=self.config.api_key)
         self.model = genai.GenerativeModel(self.config.model_name)
 
@@ -67,6 +72,11 @@ class GeminiProvider(BaseLLMProvider):
             # Convert assistant -> model for Gemini
             if role == "assistant":
                 role = "model"
+            elif role == "tool":
+                role = "user"
+                is_tool_response = True
+            else:
+                is_tool_response = False
             
             content = message.get("content", "")
             
@@ -107,14 +117,14 @@ class GeminiProvider(BaseLLMProvider):
                 item["parts"] = parts
 
             # Handle tool responses
-            if role == "user" and message.get("tool_call_id"):
+            if is_tool_response or (role == "user" and message.get("tool_call_id")):
                 result = message.get("content", "")
                 if isinstance(result, (dict, list)):
                     result = json.dumps(result)
                 
                 item["parts"] = [{
                     "functionResponse": {
-                        "name": message.get("name", ""),
+                        "name": message.get("name") or message.get("tool_call_id", ""),
                         "response": {"result": result}
                     }
                 }]
@@ -154,7 +164,7 @@ class GeminiProvider(BaseLLMProvider):
 
         # Build request kwargs
         kwargs: Dict[str, Any] = {
-            "messages": normalized_messages,
+            "contents": normalized_messages,
             "generation_config": generation_config,
         }
 
@@ -274,7 +284,7 @@ class GeminiProvider(BaseLLMProvider):
             finish_reason = str(response.finish_reason) if hasattr(response, 'finish_reason') else "stop"
             
             # Extract tool calls
-            if hasattr(response, 'function_calls'):
+            if hasattr(response, 'function_calls') and response.function_calls:
                 for fc in response.function_calls:
                     tool_calls.append(ToolCall(
                         call_id=getattr(fc, 'name', ''),
@@ -284,7 +294,7 @@ class GeminiProvider(BaseLLMProvider):
             
             # Extract usage
             usage = None
-            if hasattr(response, 'usage_metadata'):
+            if hasattr(response, 'usage_metadata') and response.usage_metadata is not None:
                 usage_meta = response.usage_metadata
                 usage = TokenUsage(
                     prompt_tokens=getattr(usage_meta, 'prompt_token_count', 0),
@@ -295,6 +305,7 @@ class GeminiProvider(BaseLLMProvider):
             return StreamEvent(
                 type=StreamEventType.MESSAGE_COMPLETE,
                 text_delta=TextDelta(text_content) if text_content else None,
+                tool_calls=tool_calls,
                 finished_reason=finish_reason,
                 usage=usage,
             )

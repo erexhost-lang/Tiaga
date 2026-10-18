@@ -18,7 +18,7 @@ PACKAGE_ALIASES: dict[str, str] = {
 }
 
 
-VALID_PYPI_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]*[a-zA-Z0-9]$")
+VALID_PYPI_NAME = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9_\-\.]*[a-zA-Z0-9])?$")
 
 # Standard library and internal modules that must NEVER be installed from PyPI
 BANNED_PACKAGES: set[str] = {
@@ -96,7 +96,15 @@ class AutoHealer:
             existing = ""
             if req_path.exists():
                 existing = req_path.read_text(encoding="utf-8")
-                if package_line.lower() in existing.lower():
+                existing_pkgs = set()
+                for raw_line in existing.splitlines():
+                    line_no_comment = raw_line.split("#", 1)[0].strip()
+                    if not line_no_comment or line_no_comment.startswith("-"):
+                        continue
+                    pkg_token = re.split(r"[=<>!~;\[\s@]", line_no_comment, maxsplit=1)[0].strip().lower()
+                    if pkg_token:
+                        existing_pkgs.add(pkg_token)
+                if package_line.lower() in existing_pkgs:
                     return False  # Already present
 
             with open(req_path, "a", encoding="utf-8") as f:

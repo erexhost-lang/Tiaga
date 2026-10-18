@@ -67,3 +67,30 @@ class Executor:
             args=args,
             result=result,
         )
+
+    async def execute_tool_call(
+        self,
+        call_id: str,
+        name: str,
+        args: dict[str, Any],
+    ) -> ToolExecution:
+        result = await self.runtime.tool_registry.invoke(
+            name,
+            args,
+            self.runtime.config.cwd,
+            self.runtime.approval_manager,
+            self.runtime.hook_system,
+            self.runtime.trace_system,
+            parent_client=self.runtime.client,
+        )
+        if not isinstance(result, ToolResult):
+            result = ToolResult.error_result(
+                f"tool {name} returned invalid result type: {type(result).__name__}"
+            )
+
+        return ToolExecution(
+            call_id=call_id,
+            name=name,
+            args=args,
+            result=result,
+        )

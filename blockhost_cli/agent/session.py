@@ -32,7 +32,9 @@ class Session:
         self.hook_system = HookSystem(self.config)
         self.trace_system = Trace()
         self.planner = Planner(self.client)
-        self.approval_manager = ApprovalManager(self.config.approval,self.config.cwd)
+        self.approval_manager = ApprovalManager(
+            self.config.approval, self.config.cwd, mode=self.config.agent_mode
+        )
         self.session_id = str(uuid.uuid4())
         self.chat_compactor = ChatCompaction(self.client)
         self.created = datetime.now()
@@ -100,7 +102,7 @@ class Session:
         memory_path =  data_dir/"user_memory.json"
 
         if not memory_path.exists():
-            return {"entries":{}}
+            return None
         
         try:
             content = memory_path.read_text(encoding="utf-8")

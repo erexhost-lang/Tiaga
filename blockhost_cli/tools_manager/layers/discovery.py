@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import os
 import sys
 from pathlib import Path
 from typing import Any
 import logging
 from blockhost_cli.config.config import Config
+from blockhost_cli.config.loader import get_config_dir
 from blockhost_cli.tools_manager.base import Tool
 from blockhost_cli.tools_manager.layers.catalog import ToolCatalog
 
@@ -42,8 +44,7 @@ class ToolDiscoveryManager:
                 tools.append(obj)
         return tools
 
-    def discover_from_directory(self, directory: Path) -> None:
-        tool_dir = directory / ".seems-tiaga" / "tools"
+    def _scan_tool_dir(self, tool_dir: Path) -> None:
         if not tool_dir.exists() or not tool_dir.is_dir():
             return
         for py_file in tool_dir.glob("*.py"):
@@ -54,7 +55,21 @@ class ToolDiscoveryManager:
                 for tool_class in self._find_tool_classes(module):
                     self.catalog.register(tool_class(self.config))
             except Exception as e:
-                logger.exception("Failed to discover tool from %s",py_file)
+                logger.exception("Failed to discover tool from %s", py_file)
+
+    def discover_from_directory(self, directory: Path) -> None:
+        if directory.name == "tools" and directory.is_dir():
+            self._scan_tool_dir(directory)
+            return
+        for sub in (
+            directory / ".blockhost" / "tools",
+            directory / ".seems-tiaga" / "tools",
+            directory / "tools",
+        ):
+            if sub.exists() and sub.is_dir():
+                self._scan_tool_dir(sub)
 
     def discover_all(self) -> None:
-        self.discover_from_directory(self.config.cwd)
+        self._scan_tool_dir(get_config_dir() / "tools")
+        if os.environ.get("TIAGA_TRUST_PROJECT_TOOLS") == "1":
+            self.discover_from_directory(self.config.cwd)
