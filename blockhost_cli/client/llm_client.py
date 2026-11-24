@@ -77,6 +77,9 @@ class LLM_client:
             # If using Blockhost platform models,
             # resolve the user's dedicated provisioned OpenRouter key from Blockhost
             if use_blockhost:
+                api_key = None
+                base_url = "https://openrouter.ai/api/v1"
+                resolution_error = None
                 try:
                     from blockhost_cli.cloud.config import load_auth, get_default_api_url
                     from blockhost_cli.cloud.client import CloudClient
@@ -96,8 +99,20 @@ class LLM_client:
                             self.config.model_name = model_name
                             self._using_blockhost_openrouter = True
                             self._cloud_client = cloud_client
+                        elif or_info and or_info.get("error"):
+                            resolution_error = or_info["error"]
+                    else:
+                        resolution_error = "Not authenticated with Blockhost. Run 'blockhost login'."
                 except Exception as exc:
+                    resolution_error = str(exc)
                     logger.debug("Failed to auto-resolve OpenRouter key from Blockhost: %s", exc)
+
+                if not api_key:
+                    raise RuntimeError(
+                        f"Could not provision OpenRouter key for Blockhost model '{model_name or DEFAULT_BLOCKHOST_MODEL}'. "
+                        f"({resolution_error or 'Key unavailable'}). "
+                        "Please run 'blockhost login' or check your account credits."
+                    )
 
             if api_key in ("set_api_key", ""):
                 api_key = None

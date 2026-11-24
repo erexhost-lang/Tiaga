@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from blockhost_cli import __version__
+from blockhost_cli.cloud.config import get_default_api_url
 
 
 class CloudClientError(Exception):
@@ -18,7 +19,7 @@ class CloudClientError(Exception):
 
 class CloudClient:
     def __init__(self, api_url: str | None = None, token: str | None = None, timeout: float = 15.0):
-        url = api_url or os.getenv("TRIVIA_API_URL") or os.getenv("BLOCKHOST_API_URL") or "https://trivia.ryzn.pro"
+        url = api_url or os.getenv("BLOCKHOST_API_URL") or get_default_api_url()
         self.api_url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
@@ -79,7 +80,7 @@ class CloudClient:
             raise CloudClientError(f"Connection error reaching {self.api_url}: {exc}")
 
     def get_balance(self) -> dict[str, Any]:
-        """Fetch the platform credit balance (1 credit = $1.00 USD)."""
+        """Fetch the platform wallet balance (100 credits = $1.00 USD)."""
         url = f"{self.api_url}/api/credits/balance"
         try:
             with httpx.Client(timeout=self.timeout) as client:
@@ -508,7 +509,8 @@ class CloudClient:
         """Pre-flight credit check/metering for AI prompts against Blockhost.
 
         BYOK charges 0 credits.
-        Managed AI deducts 1 credit (fast models) or 5 credits (heavy models).
+        Managed AI preflights 1 credit (fast models) or 5 credits (heavy models);
+        measured token usage is settled separately by BlockHost.
         Raises CloudClientError on 402 with instructions to top up or switch to BYOK.
         """
         url = f"{self.api_url}/api/credits/meter-prompt"
@@ -523,7 +525,7 @@ class CloudClient:
                 if resp.status_code == 200:
                     return resp.json()
                 if resp.status_code == 402:
-                    msg = "AI credits exhausted. Top up $6 for 500 credits or switch to a local BYOK key in bh."
+                    msg = "AI credits exhausted. Top up $6 for 600 credits or switch to a local BYOK key in bh."
                     try:
                         data = resp.json()
                         if isinstance(data, dict):
