@@ -431,10 +431,9 @@ class CloudClient:
         clean_id = self._resolve_app_id(clean_id)
 
         url = f"{self.api_url}/api/apps/{clean_id}/env"
-        params = {"reveal": "true"} if reveal else {}
         try:
             with httpx.Client(timeout=self.timeout, headers=self._get_headers()) as client:
-                resp = client.get(url, params=params)
+                resp = client.post(f"{url}/reveal") if reveal else client.get(url)
                 if resp.status_code == 200:
                     return resp.json().get("env_vars", {})
                 raise CloudClientError(f"Failed to fetch env vars: {resp.text}", status_code=resp.status_code)
